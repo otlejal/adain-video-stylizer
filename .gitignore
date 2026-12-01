@@ -1,0 +1,20 @@
+# weights and local secrets
+*.pth
+*.pt
+token.txt
+mint.py
+
+# runtime output
+cache/
+out_*/
+*.mp4
+*.avi
+*.webm
+
+# python
+__pycache__/
+*.pyc
+
+# os
+.DS_Store
+Thumbs.db

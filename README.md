@@ -1,0 +1,219 @@
+# adain-video-stylizer
+
+Per-frame neural style transfer for video: every frame goes through VGG-19 → AdaIN → decoder,
+then the frames are muxed back into an MP4 with the original audio.
+
+The look is defined by a **single reference image**, so the same style statistics are applied to
+every frame. That means no per-frame flicker and no colour drift — unlike diffusion-based
+video-to-video, which has to fight temporal consistency.
+
+On an RTX 3080 Ti it runs at **15–16 fps at 1080×1440**, so a 4-minute clip renders in ~8 minutes.
+
+*Покадровая стилизация видео через AdaIN. Стиль задаётся одной картинкой-референсом,
+мерцания нет. 4-минутный ролик в 1080×1440 рендерится примерно за 8 минут.*
+
+---
+
+## Features
+
+- **No flicker.** Style statistics are computed once and reused, so the palette is stable.
+- **Fast.** Raw ffmpeg pipes, fp16, overlapped reads/writes, NVENC — no intermediate files.
+- **Any style.** Drop any image into `styles/` and use it as a reference.
+- **Resumable mode** for long videos (`adain_resume.py`).
+- **OOM guard.** If VRAM runs out, the batch is halved and the pass retried instead of crashing.
+
+---
+
+## Requirements
+
+- NVIDIA GPU (tested on RTX 3080 Ti 20 GB; 8 GB works with a smaller batch)
+- `ffmpeg` and `ffprobe` in `PATH`, preferably with `h264_nvenc`
+- Python 3.10+ with `torch`, `torchvision`, `Pillow`, `numpy`
+
+```bash
+pip install torch torchvision pillow numpy
+```
+
+Verify CUDA is visible:
+
+```bash
+python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+```
+
+On first run the script downloads `vgg_normalised.pth` (~76 MB) and `decoder.pth` (~14 MB) next
+to `adain_common.py`. Both are git-ignored.
+
+---
+
+## Usage
+
+```bash
+python adain_v4.py \
+  --source input.mp4 \
+  --out output.mp4 \
+  --style brightkaleido \
+  --alpha 0.9 \
+  --batch 12 \
+  --crf 20
+```
+
+Audio is taken from `--source` and the duration is trimmed with `-shortest`.
+
+### Parameters
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--source` | required | input video (anything ffmpeg reads) |
+| `--out` | required | output mp4 |
+| `--style` | `brightkaleido` | file name in `styles/` without extension |
+| `--alpha` | `0.9` | style strength: 0 = source, 1 = style only |
+| `--width` / `--height` | 1080×1440 | working size; no rescale when it matches the source |
+| `--batch` | `12` | frames per GPU pass — the main memory knob |
+| `--read-frames` | `16` | frames per pipe read; 1 is much slower |
+| `--crf` | `20` | output quality (`-cq` for NVENC) |
+| `--fps` | source | override output frame rate |
+| `--max-frames` | 0 (all) | render only the first N frames, handy for previews |
+| `--encoder` | `nvenc` | `nvenc` or `libx264` |
+
+### Memory
+
+Peak VRAM grows roughly linearly with the batch:
+
+| Resolution | Batch | VRAM |
+|---|---|---|
+| 1080×1440 | 12 | ~15 GB |
+| 1080×1440 | 8 | ~11 GB |
+| 540×720 | 24 | ~8 GB |
+
+---
+
+## Styles
+
+Six references ship with the repo:
+
+| Style | Character |
+|---|---|
+| `brightkaleido` | bright, saturated, kaleidoscopic — keeps the source luminance |
+| `brightfractal` | pale, high-key fractal wash |
+| `liquid` | dark and very saturated, neon oil-on-water |
+| `mandala` | dark, geometric, heavy on texture |
+| `organic` | dark, purple/lime, organic filaments |
+| `plasma` | darkest, electric magenta filaments |
+
+Adding your own is just a file drop:
+
+```bash
+cp my_style.png styles/
+python adain_v4.py --source in.mp4 --out out.mp4 --style my_style
+```
+
+What matters in a reference:
+
+- **A dark reference darkens the whole video** — AdaIN copies luminance, not just hue.
+- High saturation in the reference gives a more vivid result.
+- Orientation does not matter; statistics are global.
+
+To generate references with a local image model, `style_gen.py` asks an Unsloth Studio instance
+(`http://127.0.0.1:8888`) for Qwen-Image renderings. It needs a bearer token:
+
+```bash
+export UNSLOTH_TOKEN=...        # or put the token in token.txt
+python style_gen.py
+```
+
+---
+
+## Comparing styles
+
+Render a short preview, then put the source and stylized frames into two folders and run:
+
+```bash
+python metric.py ./frames_source ./frames_result
+```
+
+It reports flicker, colour drift, mean luminance and saturation. A good result keeps colour
+drift **below** the source (AdaIN usually halves it) while raising saturation.
+
+To run every style over one folder of frames:
+
+```bash
+python adain_multi.py --frames ./frames --alpha 0.9 --batch 12
+```
+
+Results land in `out_<style>/`.
+
+---
+
+## Resumable mode
+
+`adain_v4.py` has no resume: an interruption means starting over. For long videos use
+`adain_resume.py`, which writes PNG frames to `cache/` and skips finished ones:
+
+```bash
+python adain_resume.py --source input.mp4 --style brightkaleido --alpha 0.9 --batch 16
+```
+
+It stores the source path in `cache/source.txt` and clears the cache automatically when the
+source changes. Output defaults to `<source name>_<style>.mp4` next to the input.
+
+---
+
+## How it works
+
+1. ffmpeg decodes the clip and pipes raw `rgb24` frames into the process.
+2. Frames are batched on the GPU in fp16, pushed through VGG-19 up to `relu4_1`.
+3. AdaIN rewrites the feature statistics (mean/std per channel) with those of the style image.
+4. `alpha` blends the stylized features back toward the content features.
+5. The decoder maps features to RGB and the frames are piped into a second ffmpeg with NVENC.
+
+Measured on RTX 3080 Ti 20 GB:
+
+| Resolution | fps | 4-minute clip |
+|---|---|---|
+| 540×720 | 45.8 | ~2.7 min |
+| 1080×1440 | 15.6 | ~8 min |
+| 1080×1440 (naive PNG path) | 1.4 | ~80 min |
+
+Notes from profiling, if you plan to change the code:
+
+- `channels_last` **hurts** this network — 9.9 fps versus 19.5 without it.
+- Windows anonymous pipes cap at ~73 MB/s with per-frame reads and ~102 MB/s with 16-frame reads.
+  Hence `--read-frames 16`.
+- The encoder is never the bottleneck: x264 medium, ultrafast and NVENC all hit the same wall.
+- Pure h264 decode runs above 1000 fps, so the CPU is nearly idle here.
+
+---
+
+## Troubleshooting
+
+**`torch.cuda.OutOfMemoryError`** — lower `--batch`. The script halves it automatically, but
+setting the right value up front is faster.
+
+**Low fps with a jagged utilisation graph** — check `--read-frames`; reading one frame at a time
+bottles the pipe at 73 MB/s.
+
+**Output is a few pixels wider** — VGG divides by 8 with `ceil()`, so a size that is not a
+multiple of 8 gets rounded up (564 → 568). Resize the source to a multiple of 8, or crop.
+
+**Faces and text smear** — `alpha` too high. Try 0.6–0.7: structure survives, style still reads.
+
+---
+
+## Limitations
+
+AdaIN transfers **low-level statistics** — colour, contrast, brush character. It does not
+understand the scene, cannot add objects, and will smear fine text or thin lines. For content
+changes (remove an object, replace a person) you need a diffusion video model instead.
+
+---
+
+## Credits
+
+- AdaIN: *Arbitrary Style Transfer in Real-time with Adaptive Instance Normalization*,
+  Huang & Belongie, ICCV 2017.
+- Pretrained decoder: [Impasto-Lab/AdaIN](https://github.com/Impasto-Lab/AdaIN).
+- Normalised VGG-19 weights: [Curise/FreestyleRet](https://huggingface.co/Curise/FreestyleRet).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
