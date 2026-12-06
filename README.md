@@ -156,15 +156,22 @@ Where a live frame goes at 640×480 (RTX 3080 Ti):
 | VGG + AdaIN + decoder on GPU | 14 ms |
 | transfer + JPEG (own thread) | 2.5 ms |
 
-So 640×480 holds a full 30 fps. At 960×720 the GPU pass alone is ~31 ms and the feed settles at
-~24 fps. The camera is never the limit below 720p, and the GIL is not in the critical path.
+So 640×480 holds a full 30 fps. Higher sizes are GPU-bound, and the `half` mode runs the
+network at half size and upscales the result on the card, which keeps the stream resolution:
 
-The capture is decoupled from compute: a reader thread keeps only the newest frame, so a slow GPU
-drops frames instead of building a growing lag. `dropped` in `GET /api/realtime/status` shows how
-many frames were skipped, and `timings` breaks the per-frame cost into stages.
+| Output | Mode | fps |
+|---|---|---|
+| 640×480 | full | 30 |
+| 960×720 | full | 25 |
+| 1280×720 | full | 22 |
+| **1280×720** | **half** | **30** |
+| 1920×1080 | full | 9 |
+| **1920×1080** | **half** | **24** |
 
-If you want 720p at full rate, process at 640×480 and upscale in the player — the model sees
-fewer pixels, the output stays smooth.
+The camera is never the limit below 720p, and the GIL is not in the critical path. The capture is
+decoupled from compute: a reader thread keeps only the newest frame, so a slow GPU drops frames
+instead of building a growing lag. `dropped` in `GET /api/realtime/status` shows how many frames
+were skipped, and `timings` breaks the per-frame cost into stages.
 - The stream is plain MJPEG, so anything can consume it:
 
 ```

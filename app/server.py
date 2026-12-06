@@ -1,4 +1,4 @@
-"""Local web UI for the AdaIN video stylizer.
+﻿"""Local web UI for the AdaIN video stylizer.
 
 The pipeline itself is untouched: a render is a subprocess of `adain_v4.py`, and its stdout is
 parsed for progress. That keeps the GPU work out of the server process and the CLI usable.
@@ -320,7 +320,7 @@ def shutdown():
     return {"bye": True}
 
 
-# ── live camera ───────────────────────────────────────────────────────────────
+# в”Ђв”Ђ live camera в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
 # ffmpeg grabs the webcam over DirectShow, every frame goes through AdaIN and is encoded
 # to JPEG once; that single JPEG is fanned out to /api/stream.mjpg subscribers.
 
@@ -355,6 +355,9 @@ class Realtime:
         self.fps = 0.0
         self.width = 0
         self.height = 0
+        self.proc_w = 0
+        self.proc_h = 0
+        self.half_process = False
         self.style: str | None = None
         self.camera: str | None = None
         self.stop = threading.Event()
@@ -403,20 +406,28 @@ class RealtimeRequest(BaseModel):
     height: int = 480
     quality: int = 80
     fps: int = 30
+    half_process: bool = False
 
 
 @app.post("/api/realtime/start")
 def realtime_start(req: RealtimeRequest):
     if _render_lock.locked():
-        raise HTTPException(409, "идёт рендер файла, дождитесь окончания")
+        raise HTTPException(409, "РёРґС‘С‚ СЂРµРЅРґРµСЂ С„Р°Р№Р»Р°, РґРѕР¶РґРёС‚РµСЃСЊ РѕРєРѕРЅС‡Р°РЅРёСЏ")
 
     _stop_realtime()
 
     width = -(-req.width // 8) * 8
     height = -(-req.height // 8) * 8
+    # HD is GPU-bound, so optionally run the network at half size and upscale the result:
+    # the stream keeps its resolution, the model sees a quarter of the pixels
+    if req.half_process and (width, height) != (640, 480):
+        proc_w = -(-(max(320, width // 2)) // 8) * 8
+        proc_h = -(-(max(240, height // 2)) // 8) * 8
+    else:
+        proc_w, proc_h = width, height
     style_path = STYLES / f"{req.style}.png"
     if not style_path.is_file():
-        raise HTTPException(400, "неизвестный стиль")
+        raise HTTPException(400, "РЅРµРёР·РІРµСЃС‚РЅС‹Р№ СЃС‚РёР»СЊ")
 
     models = get_models()
     import torch
@@ -435,7 +446,7 @@ def realtime_start(req: RealtimeRequest):
         realtime.stats[(req.style, style_path.stat().st_mtime)] = calc_mean_std(vgg(prep(style_arr)))
         # warm up before the camera opens: cuDNN autotuning and the first CUDA kernels
         # would otherwise land on the first live frame and show as a black delay
-        dummy = torch.zeros((1, 3, height, width), device=device,
+        dummy = torch.zeros((1, 3, proc_h, proc_w), device=device,
                             dtype=torch.float16 if half else torch.float32)
         decoder(vgg(dummy))
         if device.type == "cuda":
@@ -448,7 +459,7 @@ def realtime_start(req: RealtimeRequest):
          # backlog turns into growing lag instead of a lower frame rate
          "-framerate", str(max(1, req.fps)),
          "-i", f"video={req.camera}",
-         "-vf", f"fps={max(1, req.fps)},scale={width}:{height}",
+         "-vf", f"fps={max(1, req.fps)},scale={proc_w}:{proc_h}",
          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=10**7,
     )
@@ -458,11 +469,13 @@ def realtime_start(req: RealtimeRequest):
     realtime.running = True
     realtime.error = None
     realtime.width, realtime.height = width, height
+    realtime.proc_w, realtime.proc_h = proc_w, proc_h
+    realtime.half_process = bool(req.half_process)
     realtime.style, realtime.camera = req.style, req.camera
     realtime.fps = 0.0
     realtime.cfg = {"style": req.style, "alpha": req.alpha, "quality": req.quality}
 
-    frame_bytes = width * height * 3
+    frame_bytes = proc_w * proc_h * 3
     stop = realtime.stop
     realtime.gen += 1
     generation = realtime.gen
@@ -529,7 +542,7 @@ def realtime_start(req: RealtimeRequest):
                 cfg = realtime.cfg
                 s_mean, s_std = style_stats(cfg["style"])
                 alpha = cfg["alpha"]
-                arr = np.frombuffer(buf, np.uint8).reshape(height, width, 3)
+                arr = np.frombuffer(buf, np.uint8).reshape(proc_h, proc_w, 3)
                 x = prep(arr[None])
                 t2 = time.perf_counter()
                 with torch.inference_mode():
@@ -538,6 +551,13 @@ def realtime_start(req: RealtimeRequest):
                     tgt = (cf - c_mean) / c_std * s_std + s_mean
                     tgt = alpha * tgt + (1 - alpha) * cf
                     out = decoder(tgt).float().clamp(0, 1)[0]
+                if (proc_w, proc_h) != (width, height):
+                    # upscale on the GPU: a PIL resize of a 1080p frame costs ~20 ms,
+                    # bilinear interpolation on the card is a couple of milliseconds
+                    out = torch.nn.functional.interpolate(
+                        out.unsqueeze(0), size=(height, width), mode="bilinear",
+                        align_corners=False,
+                    )[0]
                 if device.type == "cuda":
                     torch.cuda.synchronize()
                 t3 = time.perf_counter()
@@ -608,6 +628,7 @@ class RealtimeUpdate(BaseModel):
     quality: int | None = None
     width: int | None = None
     height: int | None = None
+    half_process: bool | None = None
 
 
 @app.post("/api/realtime/update")
@@ -626,7 +647,8 @@ def realtime_update(req: RealtimeUpdate):
 
     new_w = req.width or realtime.width
     new_h = req.height or realtime.height
-    if (new_w, new_h) != (realtime.width, realtime.height):
+    new_half = realtime.half_process if req.half_process is None else bool(req.half_process)
+    if (new_w, new_h) != (realtime.width, realtime.height) or new_half != realtime.half_process:
         camera = realtime.camera
         realtime_start(RealtimeRequest(
             camera=camera,
@@ -635,6 +657,7 @@ def realtime_update(req: RealtimeUpdate):
             width=new_w,
             height=new_h,
             quality=realtime.cfg["quality"],
+            half_process=new_half,
         ))
         return {"running": True, "restarted": True}
 
@@ -648,6 +671,8 @@ def realtime_status():
         "fps": round(realtime.fps, 1),
         "width": realtime.width,
         "height": realtime.height,
+        "process_width": realtime.proc_w,
+        "process_height": realtime.proc_h,
         "style": realtime.cfg.get("style"),
         "alpha": realtime.cfg.get("alpha"),
         "quality": realtime.cfg.get("quality"),

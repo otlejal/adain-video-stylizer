@@ -20,6 +20,7 @@ function pushLive() {
         quality: +$("quality").value,
         width: w,
         height: h,
+        half_process: $("halfProcess").checked,
       }),
     });
     if (!res.ok) return;
@@ -96,6 +97,7 @@ async function start() {
       width: w,
       height: h,
       quality: +$("quality").value,
+      half_process: $("halfProcess").checked,
     }),
   });
 
@@ -163,7 +165,15 @@ $("quality").addEventListener("input", (e) => {
   pushLive();
 });
 $("style").addEventListener("change", pushLive);
-$("size").addEventListener("change", pushLive);
+function applyAspect() {
+  const [w, h] = $("size").value.split("x").map(Number);
+  $("streamBox").style.aspectRatio = `${w} / ${h}`;
+}
+
+$("size").addEventListener("change", () => {
+  applyAspect();
+  pushLive();
+});
 
 $("startBtn").addEventListener("click", start);
 $("stopBtn").addEventListener("click", stop);
@@ -174,6 +184,7 @@ $("copyBtn").addEventListener("click", async () => {
 });
 
 $("streamUrl").value = STREAM_URL;
+applyAspect();
 showPreview(false);
 loadCameras();
 loadStyles();
