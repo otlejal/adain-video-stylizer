@@ -30,11 +30,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 
-# Per-frame work here is tiny (640x480 convs), so torch's intra-op thread pool only burns
-# CPU spinning on barriers. One thread per op is faster here and leaves cores for ffmpeg.
-os.environ.setdefault("OMP_NUM_THREADS", "1")
-os.environ.setdefault("MKL_NUM_THREADS", "1")
-
+# Per-frame work here is tiny on GPU, so torch's thread pool only burns CPU spinning.
+# backends._configure_threads() now sets the right pool size per device (1 on GPU, 8 on CPU).
 STYLES = ROOT / "styles"
 PIPELINE = ROOT / "adain_v4.py"
 UPLOADS = HERE / "uploads"
@@ -422,26 +419,6 @@ def shutdown():
 # ffmpeg grabs the webcam over DirectShow, every frame goes through AdaIN and is encoded
 # to JPEG once; that single JPEG is fanned out to /api/stream.mjpg subscribers.
 
-_models: dict = {}
-
-
-def get_models():
-    if "vgg" not in _models:
-        import torch
-
-        torch.set_num_threads(1)
-        torch.set_num_interop_threads(1)
-        from adain_common import load_decoder, load_vgg
-
-        device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
-        half = device.type == "cuda"
-        _models["device"] = device
-        _models["half"] = half
-        _models["vgg"] = load_vgg(device, half)
-        _models["decoder"] = load_decoder(device, half)
-    return _models
-
-
 class Realtime:
     def __init__(self) -> None:
         self.cond = threading.Condition()
@@ -797,6 +774,8 @@ def realtime_update(req: RealtimeUpdate):
 
 @app.get("/api/realtime/status")
 def realtime_status():
+    import backends
+
     return {
         "running": realtime.running,
         "fps": round(realtime.fps, 1),
@@ -806,6 +785,7 @@ def realtime_status():
         "process_height": realtime.proc_h,
         "style": realtime.cfg.get("style"),
         "backend": realtime.cfg.get("backend"),
+        "device": backends.device_info()["resolved"],
         "alpha": realtime.cfg.get("alpha"),
         "quality": realtime.cfg.get("quality"),
         "camera": realtime.camera,

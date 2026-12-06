@@ -101,6 +101,13 @@ function setOverlay(text) {
 
 async function start() {
   const [w, h] = $("size").value.split("x").map(Number);
+
+  const device = await (await fetch("/api/device")).json();
+  if (device.resolved === "cpu") {
+    const go = confirm("Выбрано устройство CPU: поток будет всего 1–2 кадра/с.\nЗапустить всё равно?");
+    if (!go) return;
+  }
+
   $("startBtn").disabled = true;
   setStatus("запуск…", true);
 
@@ -169,7 +176,9 @@ function poll() {
       return stop();
     }
 
-    $("fps").textContent = `${st.fps} fps · ${st.width}×${st.height} · ${st.style}`;
+    $("fps").textContent =
+      `${st.fps} fps · ${st.width}×${st.height} · ${st.style} · `
+      + (st.device === "cpu" ? "CPU" : "GPU");
     poll();
   }, 1000);
 }

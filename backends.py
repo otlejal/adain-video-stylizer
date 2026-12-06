@@ -10,6 +10,7 @@ class here and nothing else.
 
 from __future__ import annotations
 
+import os
 import pathlib
 from dataclasses import dataclass
 
@@ -312,6 +313,27 @@ BACKENDS: dict[str, type[Backend]] = {
 
 _instances: dict[str, Backend] = {}
 _device_mode = "auto"
+_threads_ready = False
+
+
+def _cpu_threads() -> int:
+    """Up to 8 threads: measured on 6c/12t, 8 and 12 give the same speed while 6 is slower."""
+    override = os.environ.get("ADAIN_THREADS", "").strip()
+    if override.isdigit() and int(override) > 0:
+        return int(override)
+    return max(2, min(8, os.cpu_count() or 4))
+
+
+def _configure_threads(device: torch.device) -> None:
+    """One thread on GPU (the work is there, extra threads only spin), physical cores on CPU."""
+    threads = _cpu_threads() if device.type == "cpu" else 1
+    torch.set_num_threads(threads)
+    if not _threads_ready:
+        try:
+            torch.set_num_interop_threads(1)
+        except RuntimeError:
+            pass
+        globals()["_threads_ready"] = True
 
 
 def resolve_device(mode: str = "auto") -> torch.device:
@@ -351,6 +373,7 @@ def set_device_mode(mode: str) -> dict:
         raise RuntimeError("CUDA недоступна на этой машине")
     _device_mode = mode
     _instances.clear()
+    _configure_threads(resolve_device(mode))
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
     return device_info()
@@ -359,6 +382,7 @@ def set_device_mode(mode: str) -> dict:
 def get_backend(name: str, device: torch.device | None = None, half: bool | None = None) -> Backend:
     if device is None:
         device = resolve_device(_device_mode)
+    _configure_threads(device)
     if half is None:
         half = device.type == "cuda"
     if name not in _instances:

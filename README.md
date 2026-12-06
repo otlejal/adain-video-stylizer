@@ -211,6 +211,19 @@ works, just far slower — measured on the same 640×480 frame:
 When running on CPU, use a small `--batch` (1–2) and expect the camera feed to drop to a couple of
 frames per second.
 
+Threads are chosen per device: one on GPU (extra threads only spin on tiny ops) and up to eight on
+CPU. The cap matters — measured at 640×480 on a 6c/12t Ryzen:
+
+| Threads | fps |
+|---|---|
+| 1 | 0.4 |
+| 4 | 1.2 |
+| 6 | 1.4 |
+| **8** | **1.6** |
+| 12 | 1.6 |
+
+Override with the `ADAIN_THREADS` environment variable if your CPU behaves differently.
+
 **Intel integrated graphics are not supported.** PyTorch has no OpenCL or oneAPI backend for Intel
 HD/UHD iGPUs on Windows, so there is nothing to run the convolutions on. The only real options are
 NVIDIA CUDA or the CPU. Intel Arc cards can work through `torch.xpu`, but that needs a separate
