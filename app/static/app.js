@@ -403,13 +403,29 @@ function loadTrainStyles() {
     o.textContent = name;
     sel.append(o);
   }
+  autoTrainName();
+}
+
+function autoTrainName() {
+  const input = $("trainName");
+  const style = $("trainStyle").value;
+  if (!input.value.trim() || input.dataset.auto === "1") {
+    input.value = style ? `${style}_fast` : "";
+    input.dataset.auto = "1";
+  }
   updateTrainButton();
 }
 
 function updateTrainButton() {
-  const ready = !!state.video && !!$("trainStyle").value && !!$("trainName").value.trim()
-    && !state.trainJobId;
-  $("trainBtn").disabled = !ready;
+  const steps = +$("trainSteps").value;
+  const missing = [];
+  if (!state.video) missing.push("загрузите видео");
+  if (!$("trainStyle").value) missing.push("нет картинки стиля");
+  if (!(steps >= 100)) missing.push("шагов ≥ 100");
+  if (!$("trainName").value.trim()) missing.push("укажите имя");
+
+  $("trainMeta").textContent = missing.length ? `нужно: ${missing.join(", ")}` : "готово к запуску";
+  $("trainBtn").disabled = missing.length > 0 || !!state.trainJobId;
 }
 
 async function startTrain() {
@@ -484,8 +500,12 @@ async function finishTrain(job) {
 }
 
 $("trainBtn").addEventListener("click", startTrain);
-$("trainName").addEventListener("input", updateTrainButton);
-$("trainStyle").addEventListener("change", updateTrainButton);
+$("trainName").addEventListener("input", (e) => {
+  e.target.dataset.auto = "0";
+  updateTrainButton();
+});
+$("trainSteps").addEventListener("input", updateTrainButton);
+$("trainStyle").addEventListener("change", autoTrainName);
 
 loadBackends();
 setStatus("готов");
