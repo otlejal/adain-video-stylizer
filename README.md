@@ -192,6 +192,35 @@ camera is refused while a file render is in progress (both compete for the same 
 
 ---
 
+## Devices
+
+The compute device is selectable in the UI (Авто / GPU / CPU) and on the command line:
+
+```bash
+python adain_v4.py --device cpu --source in.mp4 --out out.mp4
+```
+
+`auto` uses CUDA when present and falls back to the CPU. Without an NVIDIA card everything still
+works, just far slower — measured on the same 640×480 frame:
+
+| Device | AdaIN | 4-minute clip |
+|---|---|---|
+| RTX 3080 Ti | ~30 fps | ~4 min |
+| CPU (Ryzen, 12 threads) | **~1.5 fps** | **~80 min** |
+
+When running on CPU, use a small `--batch` (1–2) and expect the camera feed to drop to a couple of
+frames per second.
+
+**Intel integrated graphics are not supported.** PyTorch has no OpenCL or oneAPI backend for Intel
+HD/UHD iGPUs on Windows, so there is nothing to run the convolutions on. The only real options are
+NVIDIA CUDA or the CPU. Intel Arc cards can work through `torch.xpu`, but that needs a separate
+PyTorch build and is untested here.
+
+The encoder follows the same rule: `--encoder auto` picks `h264_nvenc` when this ffmpeg supports it
+and `libx264` otherwise, so a machine without NVENC still produces output.
+
+---
+
 ## Backends
 
 The style model is pluggable. `backends.py` exposes one interface — frames in, frames out — and

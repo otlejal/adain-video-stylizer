@@ -390,6 +390,37 @@ $("quitBtn").addEventListener("click", async () => {
     '<p style="padding:40px;font:16px system-ui;color:#8b94a3">Сервер остановлен. Окно можно закрыть.</p>';
 });
 
+/* ── device ──────────────────────────────────────────── */
+
+async function loadDevice() {
+  const info = await (await fetch("/api/device")).json();
+  $("device").value = info.mode;
+  renderDeviceHint(info);
+}
+
+function renderDeviceHint(info) {
+  const hint = $("deviceHint");
+  if (info.resolved === "cpu") {
+    hint.textContent = "CPU: работает без видеокарты, но в 20–40 раз медленнее";
+  } else {
+    hint.textContent = `GPU: ${info.device_name || "CUDA"}`;
+  }
+}
+
+$("device").addEventListener("change", async (e) => {
+  const res = await fetch("/api/device", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode: e.target.value }),
+  });
+  if (!res.ok) {
+    alert("Не удалось переключить устройство: " + (await res.text()));
+    e.target.value = "auto";
+    return;
+  }
+  renderDeviceHint(await res.json());
+});
+
 /* ── training ────────────────────────────────────────── */
 
 function loadTrainStyles() {
@@ -511,4 +542,5 @@ $("trainContent").addEventListener("change", updateTrainButton);
 $("trainStyle").addEventListener("change", autoTrainName);
 
 loadBackends();
+loadDevice();
 setStatus("готов");

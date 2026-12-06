@@ -197,7 +197,7 @@ class RenderRequest(BaseModel):
     height: int = 0
     batch: int = 12
     crf: int = 20
-    encoder: str = "nvenc"
+    encoder: str = "auto"
     max_frames: int = 0
 
 
@@ -222,6 +222,7 @@ def start_render(req: RenderRequest):
         "--source", str(source),
         "--out", str(out),
         "--backend", req.backend,
+        "--device", __import__("backends").device_info()["mode"],
         "--style", req.style,
         "--alpha", str(req.alpha),
         "--width", str(width),
@@ -329,6 +330,7 @@ def start_train(req: TrainRequest):
         "--batch", str(max(1, req.batch)),
         "--style-weight", str(req.style_weight),
         "--lr", str(req.lr),
+        "--device", __import__("backends").device_info()["mode"],
         *content_args,
     ]
     job = {
@@ -498,7 +500,31 @@ def cameras():
 def get_backends():
     import backends
 
-    return {"backends": backends.catalogue()}
+    return {"backends": backends.catalogue(), "device": backends.device_info()}
+
+
+@app.get("/api/device")
+def get_device():
+    import backends
+
+    return backends.device_info()
+
+
+class DeviceRequest(BaseModel):
+    mode: str
+
+
+@app.post("/api/device")
+def set_device(req: DeviceRequest):
+    import backends
+
+    if _render_lock.locked():
+        raise HTTPException(409, "занято: дождитесь окончания рендера или обучения")
+    _stop_realtime()
+    try:
+        return backends.set_device_mode(req.mode)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(400, str(exc))
 
 
 def _sample_image() -> Path:

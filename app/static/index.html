@@ -96,10 +96,21 @@
     <label class="field">
       <span>Кодировщик</span>
       <select id="encoder">
-        <option value="nvenc" selected>NVENC (быстро)</option>
-        <option value="libx264">x264 (совместимо)</option>
+        <option value="auto" selected>Авто (NVENC или x264)</option>
+        <option value="nvenc">NVENC</option>
+        <option value="libx264">x264</option>
       </select>
     </label>
+
+    <label class="field">
+      <span>Устройство</span>
+      <select id="device">
+        <option value="auto" selected>Авто</option>
+        <option value="cuda">GPU (CUDA)</option>
+        <option value="cpu">CPU (без GPU)</option>
+      </select>
+    </label>
+    <small class="hint" id="deviceHint">—</small>
 
     <label class="field">
       <span>Длина превью</span>

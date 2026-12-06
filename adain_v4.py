@@ -39,23 +39,28 @@ def main() -> None:
     ap.add_argument("--crf", type=int, default=20)
     ap.add_argument("--fps", default=None, help="output fps; default = source")
     ap.add_argument("--max-frames", type=int, default=0, help="0 = all")
-    ap.add_argument("--encoder", default="nvenc", choices=["nvenc", "libx264"])
+    ap.add_argument("--encoder", default="auto", choices=["auto", "nvenc", "libx264"])
+    ap.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"],
+                    help="compute device; cpu works without an NVIDIA card, just far slower")
     ap.add_argument("--backend", default="adain", help="style backend, see backends.py")
     args = ap.parse_args()
 
     import backends
+    from adain_common import pick_encoder
 
+    backends.set_device_mode(args.device)
     backend = backends.get_backend(args.backend)
+    encoder = pick_encoder(args.encoder)
     available = [m.name for m in backend.models()]
     if args.style not in available:
         raise SystemExit(f"model {args.style!r} not available for {args.backend}; pick from {available}")
+    if backend.device.type == "cpu":
+        print("running on CPU: expect tens of times slower than a GPU", flush=True)
 
     W, H = args.width, args.height
     # VGG pools with ceil(), so the decoder restores ceil(size/8)*8 pixels.
     out_w, out_h = -(-W // 8) * 8, -(-H // 8) * 8
     frame_bytes = W * H * 3
-    device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
-    half = device.type == "cuda"
     torch.backends.cudnn.benchmark = True
 
     def prep(arr: np.ndarray) -> torch.Tensor:
@@ -83,7 +88,7 @@ def main() -> None:
         stdout=subprocess.PIPE, bufsize=10**8,
     )
 
-    if args.encoder == "nvenc":
+    if encoder == "nvenc":
         enc_args = ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq",
                     "-rc", "vbr", "-cq", str(args.crf), "-b:v", "0"]
     else:

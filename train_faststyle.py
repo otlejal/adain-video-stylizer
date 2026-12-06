@@ -101,9 +101,15 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--clip", type=float, default=5.0, help="gradient norm clip")
     ap.add_argument("--frames", type=int, default=200, help="frames to sample from a video")
+    ap.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     args = ap.parse_args()
 
-    device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+    import backends
+
+    backends.set_device_mode(args.device)
+    device = backends.resolve_device(args.device)
+    if device.type == "cpu":
+        print("training on CPU: this will take hours, not minutes", flush=True)
     style_path = pathlib.Path(args.style)
     if not style_path.is_file():
         raise SystemExit(f"style not found: {style_path}")

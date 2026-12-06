@@ -311,11 +311,54 @@ BACKENDS: dict[str, type[Backend]] = {
 }
 
 _instances: dict[str, Backend] = {}
+_device_mode = "auto"
+
+
+def resolve_device(mode: str = "auto") -> torch.device:
+    """auto -> CUDA when present, CPU otherwise; explicit modes are honoured or refused."""
+    cuda = torch.cuda.is_available()
+    if mode == "cpu":
+        return torch.device("cpu")
+    if mode == "cuda":
+        if not cuda:
+            raise RuntimeError("CUDA недоступна: установите GPU-сборку torch или выберите CPU")
+        return torch.device("cuda")
+    return torch.device("cuda") if cuda else torch.device("cpu")
+
+
+def device_info() -> dict:
+    cuda = torch.cuda.is_available()
+    name = ""
+    if cuda:
+        try:
+            name = torch.cuda.get_device_name(0)
+        except Exception:
+            name = "CUDA"
+    return {
+        "mode": _device_mode,
+        "resolved": resolve_device(_device_mode).type,
+        "cuda_available": cuda,
+        "device_name": name or torch.cuda.device_count() and "CUDA" or "CPU",
+    }
+
+
+def set_device_mode(mode: str) -> dict:
+    """Switch between auto / cuda / cpu and drop cached models built for the old device."""
+    global _device_mode
+    if mode not in ("auto", "cuda", "cpu"):
+        raise ValueError(f"unknown device mode {mode}")
+    if mode == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA недоступна на этой машине")
+    _device_mode = mode
+    _instances.clear()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return device_info()
 
 
 def get_backend(name: str, device: torch.device | None = None, half: bool | None = None) -> Backend:
     if device is None:
-        device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+        device = resolve_device(_device_mode)
     if half is None:
         half = device.type == "cuda"
     if name not in _instances:

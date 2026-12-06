@@ -7,6 +7,7 @@ decoder mirrors it. Both files are fetched on first use and cached next to this 
 from __future__ import annotations
 
 import pathlib
+import subprocess
 
 import torch
 import torch.nn as nn
@@ -14,6 +15,28 @@ import torch.nn as nn
 ROOT = pathlib.Path(__file__).resolve().parent
 VGG_PATH = ROOT / "vgg_normalised.pth"
 DECODER_PATH = ROOT / "decoder.pth"
+
+_nvenc: bool | None = None
+
+
+def nvenc_available() -> bool:
+    """Whether this ffmpeg build can encode h264 with NVENC."""
+    global _nvenc
+    if _nvenc is None:
+        try:
+            out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"],
+                                 capture_output=True, text=True, timeout=20)
+            _nvenc = "h264_nvenc" in (out.stdout or "")
+        except Exception:
+            _nvenc = False
+    return _nvenc
+
+
+def pick_encoder(requested: str = "auto") -> str:
+    """auto -> NVENC when available, x264 otherwise; an explicit choice is kept."""
+    if requested in ("nvenc", "libx264"):
+        return requested
+    return "nvenc" if nvenc_available() else "libx264"
 
 # Public mirrors of the weights the reference implementation ships with.
 VGG_URL = "https://huggingface.co/Curise/FreestyleRet/resolve/main/vgg_normalised.pth"
