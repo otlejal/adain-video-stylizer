@@ -70,8 +70,11 @@ async function loadStyles() {
     card.className = "style-card" + (name === state.style ? " selected" : "");
     card.dataset.name = name;
 
+    const imageStyle = state.backend === "adain" || state.backend === "wct2";
     const img = document.createElement("img");
-    img.src = `/api/model_preview/${encodeURIComponent(state.backend)}/${encodeURIComponent(name)}`;
+    img.src = imageStyle
+      ? `/api/styles/${encodeURIComponent(name)}.png`
+      : `/api/model_preview/${encodeURIComponent(state.backend)}/${encodeURIComponent(name)}`;
     img.alt = name;
     img.loading = "lazy";
 
