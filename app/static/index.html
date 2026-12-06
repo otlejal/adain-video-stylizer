@@ -130,6 +130,39 @@
   </div>
 </section>
 
+<section class="panel train-panel">
+  <div class="panel-head">
+    <h2>Обучение модели</h2>
+    <span class="muted" id="trainMeta"></span>
+  </div>
+  <div class="train-grid">
+    <label class="field">
+      <span>Стиль (картинка)</span>
+      <select id="trainStyle"></select>
+    </label>
+    <label class="field">
+      <span>Имя модели</span>
+      <input type="text" id="trainName" placeholder="my_style">
+    </label>
+    <label class="field">
+      <span>Шагов</span>
+      <input type="number" id="trainSteps" value="1500" min="100" step="100">
+    </label>
+    <label class="field">
+      <span>&nbsp;</span>
+      <button class="btn" id="trainBtn" disabled>Обучить</button>
+    </label>
+  </div>
+  <small class="hint">Обучается на кадрах загруженного видео. ~19 итераций/с, 1500 шагов ≈ 1.5 минуты.</small>
+  <div class="progress-wrap" id="trainProgress" hidden>
+    <div class="progress"><div class="bar" id="trainBar"></div></div>
+    <div class="progress-meta">
+      <span id="trainText">—</span>
+      <span id="trainEta"></span>
+    </div>
+  </div>
+</section>
+
 <section class="panel log-panel" id="logPanel" hidden>
   <div class="panel-head"><h2>Лог</h2></div>
   <pre id="log"></pre>

@@ -7,6 +7,8 @@ const state = {
   jobId: null,
   timer: null,
   total: 0,
+  trainJobId: null,
+  trainTimer: null,
 };
 
 /* ── helpers ─────────────────────────────────────────── */
@@ -54,6 +56,7 @@ async function loadBackends() {
   }
   sel.value = state.backend || "";
   await loadStyles();
+  if (typeof loadTrainStyles === "function") loadTrainStyles();
 }
 
 async function loadStyles() {
@@ -169,6 +172,7 @@ async function uploadVideo(file) {
 
   updateSizeHint();
   updateButtons();
+  updateTrainButton();
 }
 
 /* ── output size ─────────────────────────────────────── */
@@ -385,6 +389,103 @@ $("quitBtn").addEventListener("click", async () => {
   document.body.innerHTML =
     '<p style="padding:40px;font:16px system-ui;color:#8b94a3">Сервер остановлен. Окно можно закрыть.</p>';
 });
+
+/* ── training ────────────────────────────────────────── */
+
+function loadTrainStyles() {
+  const entry = BACKENDS.find((b) => b.id === "adain");
+  const sel = $("trainStyle");
+  sel.innerHTML = "";
+  if (!entry) return;
+  for (const name of entry.models) {
+    const o = document.createElement("option");
+    o.value = name;
+    o.textContent = name;
+    sel.append(o);
+  }
+  updateTrainButton();
+}
+
+function updateTrainButton() {
+  const ready = !!state.video && !!$("trainStyle").value && !!$("trainName").value.trim()
+    && !state.trainJobId;
+  $("trainBtn").disabled = !ready;
+}
+
+async function startTrain() {
+  const body = {
+    video_id: state.video.id,
+    style: $("trainStyle").value,
+    name: $("trainName").value.trim(),
+    steps: +$("trainSteps").value,
+  };
+  const res = await fetch("/api/train", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    alert("Не удалось начать обучение: " + (await res.text()));
+    return;
+  }
+  const data = await res.json();
+  state.trainJobId = data.job_id;
+  $("trainProgress").hidden = false;
+  $("trainBar").style.width = "0%";
+  $("trainText").textContent = "запуск…";
+  $("trainEta").textContent = "";
+  $("trainMeta").textContent = `модель ${data.model}`;
+  updateTrainButton();
+  pollTrain();
+}
+
+function pollTrain() {
+  clearTimeout(state.trainTimer);
+  state.trainTimer = setTimeout(async () => {
+    const res = await fetch(`/api/jobs/${state.trainJobId}`);
+    if (!res.ok) {
+      finishTrain({ status: "failed", error: "job lost" });
+      return;
+    }
+    const job = await res.json();
+    $("trainBar").style.width = `${job.progress || 0}%`;
+    $("trainText").textContent =
+      `шаг ${job.step || 0} / ${job.total_steps || "?"}`
+      + (job.loss != null ? ` · loss ${job.loss.toFixed(1)}` : "");
+
+    if (job.status === "running") {
+      pollTrain();
+    } else {
+      finishTrain(job);
+    }
+  }, 800);
+}
+
+async function finishTrain(job) {
+  state.trainJobId = null;
+  updateTrainButton();
+  const model = job.model || $("trainName").value.trim();
+
+  if (job.status === "done") {
+    $("trainBar").style.width = "100%";
+    $("trainText").textContent = "готово, модель добавлена";
+    $("trainEta").textContent = "";
+    await loadBackends();
+    const fast = BACKENDS.find((b) => b.id === "faststyle");
+    if (fast && fast.models.includes(model)) {
+      $("backend").value = "faststyle";
+      state.backend = "faststyle";
+      await loadStyles();
+      selectStyle(model);
+    }
+  } else {
+    $("trainText").textContent = job.status === "cancelled" ? "остановлено" : `ошибка: ${job.error || "см. лог"}`;
+  }
+}
+
+$("trainBtn").addEventListener("click", startTrain);
+$("trainName").addEventListener("input", updateTrainButton);
+$("trainStyle").addEventListener("change", updateTrainButton);
 
 loadBackends();
 setStatus("готов");

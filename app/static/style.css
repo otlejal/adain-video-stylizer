@@ -261,6 +261,15 @@ input[type="range"]::-webkit-slider-thumb {
 
 .hint.small { font-size: 11px; }
 
+.train-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.train-grid .field { margin-bottom: 8px; }
+.train-panel .hint { margin-bottom: 8px; }
+
 .check {
   display: flex;
   align-items: flex-start;

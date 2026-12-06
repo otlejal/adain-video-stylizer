@@ -266,7 +266,7 @@ def job_state(job_id: str):
         raise HTTPException(404, "unknown job")
     payload = {k: v for k, v in job.items() if k != "proc"}
     payload["log"] = job["log"][-40:]
-    if job["status"] == "done":
+    if job["status"] == "done" and job.get("out"):
         payload["output_url"] = f"/api/output/{job_id}"
     return payload
 
@@ -283,6 +283,95 @@ def cancel(job_id: str):
         except Exception:
             pass
     return {"status": job["status"]}
+
+
+class TrainRequest(BaseModel):
+    video_id: str
+    style: str
+    name: str
+    steps: int = 1500
+    batch: int = 2
+    style_weight: float = 2000.0
+    lr: float = 0.0001
+
+
+_TRAIN_RE = re.compile(r"step\s+(\d+)/(\d+)\s+loss\s+([\d.]+)")
+
+
+@app.post("/api/train")
+def start_train(req: TrainRequest):
+    if _render_lock.locked():
+        raise HTTPException(409, "занято: дождитесь окончания рендера или обучения")
+
+    matches = list(UPLOADS.glob(f"{req.video_id}.*"))
+    if not matches:
+        raise HTTPException(404, "видео не найдено")
+    style_path = STYLES / f"{req.style}.png"
+    if not style_path.is_file():
+        raise HTTPException(400, "нет такой картинки стиля")
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", req.name).strip("_")
+    if not name:
+        raise HTTPException(400, "пустое имя модели")
+
+    job_id = uuid.uuid4().hex[:10]
+    cmd = [
+        sys.executable, str(ROOT / "train_faststyle.py"),
+        "--style", str(style_path),
+        "--video", str(matches[0]),
+        "--name", name,
+        "--steps", str(max(50, req.steps)),
+        "--batch", str(max(1, req.batch)),
+        "--style-weight", str(req.style_weight),
+        "--lr", str(req.lr),
+    ]
+    job = {
+        "id": job_id, "kind": "train", "status": "running", "progress": 0,
+        "model": name, "style": req.style, "step": 0, "total_steps": req.steps,
+        "loss": None, "log": [], "started": time.time(), "finished": None, "error": None,
+    }
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, bufsize=1)
+    job["proc"] = proc
+    with _jobs_lock:
+        jobs[job_id] = job
+
+    def reader() -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            line = line.rstrip("\n")
+            if not line:
+                continue
+            job["log"].append(line)
+            if len(job["log"]) > 400:
+                del job["log"][:100]
+            m = _TRAIN_RE.search(line)
+            if m:
+                job["step"] = int(m.group(1))
+                job["total_steps"] = int(m.group(2))
+                job["loss"] = float(m.group(3))
+                job["progress"] = min(99, round(100 * job["step"] / max(1, job["total_steps"])))
+        code = proc.wait()
+        job["finished"] = time.time()
+        if job["status"] == "cancelled":
+            pass
+        elif code == 0:
+            job["status"] = "done"
+            job["progress"] = 100
+        else:
+            job["status"] = "failed"
+            job["error"] = f"exit code {code}"
+        with _render_lock:
+            pass
+
+    def run() -> None:
+        _render_lock.acquire()
+        try:
+            reader()
+        finally:
+            _render_lock.release()
+
+    threading.Thread(target=run, daemon=True).start()
+    return {"job_id": job_id, "model": name}
 
 
 @app.get("/api/output/{job_id}")
