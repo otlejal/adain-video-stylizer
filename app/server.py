@@ -286,9 +286,10 @@ def cancel(job_id: str):
 
 
 class TrainRequest(BaseModel):
-    video_id: str
     style: str
     name: str
+    content: str = "bundled"
+    video_id: str | None = None
     steps: int = 1500
     batch: int = 2
     style_weight: float = 2000.0
@@ -303,9 +304,6 @@ def start_train(req: TrainRequest):
     if _render_lock.locked():
         raise HTTPException(409, "занято: дождитесь окончания рендера или обучения")
 
-    matches = list(UPLOADS.glob(f"{req.video_id}.*"))
-    if not matches:
-        raise HTTPException(404, "видео не найдено")
     style_path = STYLES / f"{req.style}.png"
     if not style_path.is_file():
         raise HTTPException(400, "нет такой картинки стиля")
@@ -313,16 +311,27 @@ def start_train(req: TrainRequest):
     if not name:
         raise HTTPException(400, "пустое имя модели")
 
+    content_args: list[str]
+    if req.content == "video":
+        if not req.video_id:
+            raise HTTPException(400, "выберите видео или встроенный набор")
+        matches = list(UPLOADS.glob(f"{req.video_id}.*"))
+        if not matches:
+            raise HTTPException(404, "видео не найдено")
+        content_args = ["--video", str(matches[0])]
+    else:
+        content_args = ["--content", str(ROOT / "assets" / "content")]
+
     job_id = uuid.uuid4().hex[:10]
     cmd = [
         sys.executable, str(ROOT / "train_faststyle.py"),
         "--style", str(style_path),
-        "--video", str(matches[0]),
         "--name", name,
         "--steps", str(max(50, req.steps)),
         "--batch", str(max(1, req.batch)),
         "--style-weight", str(req.style_weight),
         "--lr", str(req.lr),
+        *content_args,
     ]
     job = {
         "id": job_id, "kind": "train", "status": "running", "progress": 0,

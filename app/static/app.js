@@ -418,8 +418,9 @@ function autoTrainName() {
 
 function updateTrainButton() {
   const steps = +$("trainSteps").value;
+  const needsVideo = $("trainContent").value === "video";
   const missing = [];
-  if (!state.video) missing.push("загрузите видео");
+  if (needsVideo && !state.video) missing.push("загрузите видео");
   if (!$("trainStyle").value) missing.push("нет картинки стиля");
   if (!(steps >= 100)) missing.push("шагов ≥ 100");
   if (!$("trainName").value.trim()) missing.push("укажите имя");
@@ -430,9 +431,10 @@ function updateTrainButton() {
 
 async function startTrain() {
   const body = {
-    video_id: state.video.id,
     style: $("trainStyle").value,
     name: $("trainName").value.trim(),
+    content: $("trainContent").value,
+    video_id: state.video ? state.video.id : null,
     steps: +$("trainSteps").value,
   };
   const res = await fetch("/api/train", {
@@ -505,6 +507,7 @@ $("trainName").addEventListener("input", (e) => {
   updateTrainButton();
 });
 $("trainSteps").addEventListener("input", updateTrainButton);
+$("trainContent").addEventListener("change", updateTrainButton);
 $("trainStyle").addEventListener("change", autoTrainName);
 
 loadBackends();

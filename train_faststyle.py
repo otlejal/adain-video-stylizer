@@ -89,7 +89,8 @@ def load_crop(path: pathlib.Path, size: int) -> torch.Tensor:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--style", required=True, help="style image path")
-    ap.add_argument("--content", default=None, help="folder with content images")
+    ap.add_argument("--content", default=None,
+                    help="folder with content images (default: assets/content)")
     ap.add_argument("--video", default=None, help="video to sample content frames from")
     ap.add_argument("--name", default=None, help="model name, default = style stem")
     ap.add_argument("--steps", type=int, default=2000)
@@ -110,11 +111,12 @@ def main() -> None:
 
     if args.video:
         paths = video_frames(pathlib.Path(args.video), args.frames, ROOT / "cache" / "content")
-    elif args.content:
-        folder = pathlib.Path(args.content)
-        paths = sorted(p for p in folder.rglob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"})
     else:
-        raise SystemExit("give --video or --content")
+        folder = pathlib.Path(args.content) if args.content else ROOT / "assets" / "content"
+        if not folder.is_dir():
+            raise SystemExit(f"content folder not found: {folder}")
+        paths = sorted(p for p in folder.rglob("*")
+                       if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"})
     if not paths:
         raise SystemExit("no content images found")
 

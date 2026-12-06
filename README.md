@@ -224,15 +224,22 @@ the reference image at runtime, so adding a style there is just dropping a PNG i
 
 ### Training your own fast style
 
-`train_faststyle.py` turns a style picture plus your own footage into a ~6 MB model that then shows
-up in the UI automatically:
+`train_faststyle.py` turns a style picture plus a set of content photos into a ~6 MB model that
+then shows up in the UI automatically:
 
 ```bash
+# bundled content set (90 CC0 photos, no video needed)
+python train_faststyle.py --style styles/liquid.png --name liquid_fast --steps 2000
 # content from a video
 python train_faststyle.py --style styles/liquid.png --video den.mp4 --name liquid_fast --steps 2000
 # or from a folder of images
 python train_faststyle.py --style styles/liquid.png --content app/uploads --steps 2000
 ```
+
+Training needs *content* (photos the network learns to keep the structure of), not the style — the
+style comes from the reference picture. The default is `assets/content`, a set of 90 public-domain
+photos from Wikimedia Commons (CC-Zero, see `assets/content/CREDITS.md`); the UI offers the same set
+or the frames of the loaded video.
 
 On a 3080 Ti it runs at ~19 iterations/s, so 2000 steps take about two minutes. Tips:
 
