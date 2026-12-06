@@ -91,6 +91,12 @@ Peak VRAM grows roughly linearly with the batch:
 
 A local control panel: pick a video, pick a style, tweak the output and watch the progress.
 
+**Windows:** double-click `run.bat` (or run it from a terminal). It finds a Python that already
+has the dependencies — the `py` launcher, `python` on `PATH`, or a local Unsloth Studio venv —
+and offers to install anything missing.
+
+**Any OS:**
+
 ```bash
 pip install -r app/requirements.txt
 python app/launcher.py

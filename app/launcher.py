@@ -103,7 +103,9 @@ def main() -> None:
         open_window()
         return
 
-    config = uvicorn.Config("server:app", host=HOST, port=PORT, log_level="warning")
+    import server  # imported here so a missing dependency fails with a clean message
+
+    config = uvicorn.Config(server.app, host=HOST, port=PORT, log_level="warning")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run)
     thread.start()
