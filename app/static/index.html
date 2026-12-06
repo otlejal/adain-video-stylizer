@@ -132,7 +132,7 @@
 
 <section class="panel train-panel">
   <div class="panel-head">
-    <h2>Обучение модели</h2>
+    <h2>Обучение fast style</h2>
     <span class="muted" id="trainMeta"></span>
   </div>
   <div class="train-grid">
@@ -153,7 +153,11 @@
       <button class="btn" id="trainBtn" disabled>Обучить</button>
     </label>
   </div>
-  <small class="hint">Обучается на кадрах загруженного видео. ~19 итераций/с, 1500 шагов ≈ 1.5 минуты.</small>
+  <small class="hint">
+    Только для бэкенда Fast style: у AdaIN и WCT2 стиль — это картинка, их обучать не нужно,
+    достаточно добавить файл в галерею. Обучение идёт на кадрах загруженного видео,
+    ~19 итераций/с: 1500 шагов ≈ 1.5 минуты.
+  </small>
   <div class="progress-wrap" id="trainProgress" hidden>
     <div class="progress"><div class="bar" id="trainBar"></div></div>
     <div class="progress-meta">

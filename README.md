@@ -218,6 +218,10 @@ python adain_v4.py --backend wct2 --style liquid --source in.mp4 --out out.mp4
 
 Adding a backend is one class with `models()` and `stylize()`; register it in `BACKENDS`.
 
+Only `faststyle` is trainable, and that is structural rather than a missing feature: its style is
+baked into the weights, so a new style means a new network. `adain` and `wct2` derive the style from
+the reference image at runtime, so adding a style there is just dropping a PNG into `styles/`.
+
 ### Training your own fast style
 
 `train_faststyle.py` turns a style picture plus your own footage into a ~6 MB model that then shows
