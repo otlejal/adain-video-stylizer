@@ -87,6 +87,46 @@ Peak VRAM grows roughly linearly with the batch:
 
 ---
 
+## Web UI
+
+A local control panel: pick a video, pick a style, tweak the output and watch the progress.
+
+```bash
+pip install -r app/requirements.txt
+python app/launcher.py
+```
+
+It starts the server on `http://127.0.0.1:7860` and opens a chromeless window using Edge or
+Chrome in `--app` mode, so there is no address bar and no extra dependency (WebView2 ships with
+Windows). If neither browser is found it falls back to the default one.
+
+Prefer the terminal? Run the server alone:
+
+```bash
+cd app
+python -m uvicorn server:app --port 7860
+```
+
+What it does:
+
+- **video** — drag & drop, shows resolution, duration, frame count, fps and whether audio is present;
+- **styles** — gallery with previews, click to pick, `+ Добавить` uploads a new reference into `styles/`;
+- **output** — size as a scale of the source (`1×`, `75 %`, `50 %`) or explicit dimensions, style
+  strength, CRF, batch, encoder;
+- **preview** — renders the first 2/5/15 seconds before committing to the whole clip;
+- **progress** — frame counter, live fps, ETA and the pipeline log.
+
+The UI is a thin wrapper: a render is a subprocess of `adain_v4.py`, one job at a time, output in
+`app/outputs/`, uploads in `app/uploads/`. Both folders are git-ignored.
+
+Smoke test without a browser:
+
+```bash
+python app/test_app.py
+```
+
+---
+
 ## Styles
 
 Six references ship with the repo:

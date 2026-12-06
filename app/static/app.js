@@ -1,0 +1,337 @@
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  video: null,
+  style: null,
+  jobId: null,
+  timer: null,
+  total: 0,
+};
+
+/* ── helpers ─────────────────────────────────────────── */
+
+const round8 = (v) => Math.max(8, Math.round(v / 8) * 8);
+
+function fmtBytes(n) {
+  if (!n) return "—";
+  const mb = n / 1024 / 1024;
+  return mb > 1024 ? (mb / 1024).toFixed(2) + " ГБ" : mb.toFixed(1) + " МБ";
+}
+
+function fmtTime(sec) {
+  if (sec == null || !isFinite(sec)) return "";
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  return m > 0 ? `${m} мин ${String(s).padStart(2, "0")} с` : `${s} с`;
+}
+
+function setStatus(text, busy = false) {
+  const el = $("status");
+  el.textContent = text;
+  el.classList.toggle("busy", busy);
+}
+
+/* ── styles ──────────────────────────────────────────── */
+
+async function loadStyles() {
+  const res = await fetch("/api/styles");
+  const { styles } = await res.json();
+  const grid = $("styleGrid");
+  grid.innerHTML = "";
+
+  for (const s of styles) {
+    const card = document.createElement("div");
+    card.className = "style-card" + (s.name === state.style ? " selected" : "");
+    card.dataset.name = s.name;
+
+    const img = document.createElement("img");
+    img.src = s.url;
+    img.alt = s.name;
+    img.loading = "lazy";
+
+    const label = document.createElement("div");
+    label.className = "label";
+    label.textContent = s.name;
+
+    const del = document.createElement("button");
+    del.className = "del";
+    del.textContent = "×";
+    del.title = "Удалить стиль";
+    del.onclick = (e) => {
+      e.stopPropagation();
+      removeStyle(s.name);
+    };
+
+    card.append(img, label, del);
+    card.onclick = () => selectStyle(s.name);
+    grid.append(card);
+  }
+
+  if (!state.style && styles.length) selectStyle(styles[0].name);
+  updateButtons();
+}
+
+function selectStyle(name) {
+  state.style = name;
+  document.querySelectorAll(".style-card").forEach((el) => {
+    el.classList.toggle("selected", el.dataset.name === name);
+  });
+  updateButtons();
+}
+
+async function addStyle(file) {
+  const fd = new FormData();
+  fd.append("file", file);
+  const res = await fetch("/api/styles", { method: "POST", body: fd });
+  if (!res.ok) {
+    alert("Не удалось добавить стиль: " + (await res.text()));
+    return;
+  }
+  const { name } = await res.json();
+  await loadStyles();
+  selectStyle(name);
+}
+
+async function removeStyle(name) {
+  if (!confirm(`Удалить стиль «${name}»?`)) return;
+  await fetch(`/api/styles/${encodeURIComponent(name)}`, { method: "DELETE" });
+  if (state.style === name) state.style = null;
+  await loadStyles();
+}
+
+/* ── video ───────────────────────────────────────────── */
+
+async function uploadVideo(file) {
+  const dz = $("dropzone");
+  dz.querySelector("p").textContent = "Загрузка…";
+  const fd = new FormData();
+  fd.append("file", file);
+
+  const res = await fetch("/api/upload", { method: "POST", body: fd });
+  if (!res.ok) {
+    alert("Не удалось прочитать видео: " + (await res.text()));
+    dz.querySelector("p").textContent = "Перетащи видео или нажми";
+    return;
+  }
+
+  state.video = await res.json();
+  dz.querySelector("p").textContent = "Перетащи видео или нажми";
+
+  const info = $("fileinfo");
+  info.hidden = false;
+  info.innerHTML = `
+    <div><span class="name">${state.video.name ?? "видео"}</span></div>
+    <div><span>Размер</span><span>${state.video.width}×${state.video.height}</span></div>
+    <div><span>Длительность</span><span>${fmtTime(state.video.duration)}</span></div>
+    <div><span>Кадров</span><span>${state.video.frames}</span></div>
+    <div><span>Частота</span><span>${state.video.fps} fps</span></div>
+    <div><span>Звук</span><span>${state.video.audio ? "есть" : "нет"}</span></div>
+    <div><span>Вес</span><span>${fmtBytes(state.video.size)}</span></div>
+  `;
+
+  updateSizeHint();
+  updateButtons();
+}
+
+/* ── output size ─────────────────────────────────────── */
+
+function currentSize() {
+  const preset = $("sizePreset").value;
+  if (preset === "custom") {
+    return { w: round8(+$("width").value || 1080), h: round8(+$("height").value || 1440) };
+  }
+  if (!state.video) return null;
+  const k = parseFloat(preset);
+  return {
+    w: round8(state.video.width * k),
+    h: round8(state.video.height * k),
+  };
+}
+
+function updateSizeHint() {
+  const size = currentSize();
+  const hint = $("sizeHint");
+  $("customSize").hidden = $("sizePreset").value !== "custom";
+
+  if (!size) {
+    hint.textContent = "Сначала выбери видео";
+    return;
+  }
+  const px = (size.w * size.h / 1e6).toFixed(2);
+  const same = state.video && size.w === state.video.width && size.h === state.video.height;
+  hint.textContent = `${size.w}×${size.h} — ${px} МП${same ? " (как в исходнике)" : ""}`;
+
+  if ($("sizePreset").value === "custom") {
+    $("width").value = size.w;
+    $("height").value = size.h;
+  }
+}
+
+/* ── render ──────────────────────────────────────────── */
+
+function updateButtons() {
+  const ready = !!state.video && !!state.style && !state.jobId;
+  $("renderPreview").disabled = !ready;
+  $("renderFull").disabled = !ready;
+}
+
+async function startRender(preview) {
+  const size = currentSize();
+  if (!size) return;
+
+  const body = {
+    video_id: state.video.id,
+    style: state.style,
+    alpha: +$("alpha").value,
+    width: size.w,
+    height: size.h,
+    batch: +$("batch").value,
+    crf: +$("crf").value,
+    encoder: $("encoder").value,
+    max_frames: preview ? +$("previewFrames").value : 0,
+  };
+
+  const res = await fetch("/api/render", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    alert("Не удалось запустить: " + (await res.text()));
+    return;
+  }
+
+  const data = await res.json();
+  state.jobId = data.job_id;
+  state.total = data.total_frames || state.video.frames;
+
+  $("progressWrap").hidden = false;
+  $("logPanel").hidden = false;
+  $("log").textContent = "";
+  $("resultPanel").hidden = true;
+  $("revealBtn").hidden = true;
+  $("cancelBtn").hidden = false;
+  $("bar").style.width = "0%";
+  $("progressText").textContent = `0 / ${state.total} кадров`;
+  $("etaText").textContent = "";
+  setStatus("рендер…", true);
+  updateButtons();
+
+  poll();
+}
+
+function poll() {
+  clearTimeout(state.timer);
+  state.timer = setTimeout(async () => {
+    const res = await fetch(`/api/jobs/${state.jobId}`);
+    if (!res.ok) {
+      finish({ status: "failed", error: "job lost" });
+      return;
+    }
+    const job = await res.json();
+
+    $("bar").style.width = `${job.progress || 0}%`;
+    $("progressText").textContent =
+      `${job.done_frames || 0} / ${job.total_frames || state.total} кадров · ${job.fps || 0} fps`;
+    $("etaText").textContent = job.eta ? `осталось ${fmtTime(job.eta)}` : "";
+
+    if (job.log && job.log.length) {
+      const log = $("log");
+      log.textContent = job.log.join("\n");
+      log.scrollTop = log.scrollHeight;
+    }
+
+    if (job.status === "running") {
+      poll();
+    } else {
+      finish(job);
+    }
+  }, 700);
+}
+
+function finish(job) {
+  state.jobId = null;
+  state.lastJob = job.id;
+  $("cancelBtn").hidden = true;
+  updateButtons();
+
+  if (job.status === "done") {
+    setStatus("готово");
+    $("bar").style.width = "100%";
+    $("etaText").textContent = "";
+    $("progressText").textContent = `${job.done_frames} кадров · готово`;
+    $("result").src = job.output_url + "?t=" + Date.now();
+    $("resultMeta").textContent = `${job.width}×${job.height} · ${job.style}`;
+    $("resultPanel").hidden = false;
+    $("revealBtn").hidden = false;
+    $("resultPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } else if (job.status === "cancelled") {
+    setStatus("остановлено");
+    $("progressText").textContent = "остановлено";
+  } else {
+    setStatus("ошибка");
+    $("progressText").textContent = "ошибка: " + (job.error || "см. лог");
+  }
+}
+
+/* ── events ──────────────────────────────────────────── */
+
+$("dropzone").addEventListener("click", () => $("videoInput").click());
+$("videoInput").addEventListener("change", (e) => {
+  if (e.target.files[0]) uploadVideo(e.target.files[0]);
+});
+
+const dz = $("dropzone");
+["dragenter", "dragover"].forEach((ev) =>
+  dz.addEventListener(ev, (e) => {
+    e.preventDefault();
+    dz.classList.add("over");
+  })
+);
+["dragleave", "drop"].forEach((ev) =>
+  dz.addEventListener(ev, (e) => {
+    e.preventDefault();
+    dz.classList.remove("over");
+  })
+);
+dz.addEventListener("drop", (e) => {
+  const file = e.dataTransfer.files[0];
+  if (file) uploadVideo(file);
+});
+
+$("styleInput").addEventListener("change", (e) => {
+  if (e.target.files[0]) addStyle(e.target.files[0]);
+});
+
+$("sizePreset").addEventListener("change", updateSizeHint);
+$("width").addEventListener("input", updateSizeHint);
+$("height").addEventListener("input", updateSizeHint);
+
+$("alpha").addEventListener("input", (e) => {
+  $("alphaVal").textContent = (+e.target.value).toFixed(2);
+});
+$("crf").addEventListener("input", (e) => {
+  $("crfVal").textContent = e.target.value;
+});
+
+$("renderPreview").addEventListener("click", () => startRender(true));
+$("renderFull").addEventListener("click", () => startRender(false));
+
+$("cancelBtn").addEventListener("click", async () => {
+  if (!state.jobId) return;
+  await fetch(`/api/jobs/${state.jobId}/cancel`, { method: "POST" });
+});
+
+$("revealBtn").addEventListener("click", async () => {
+  await fetch("/api/reveal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ job_id: state.lastJob || "" }),
+  });
+});
+
+/* ── init ────────────────────────────────────────────── */
+
+loadStyles();
+setStatus("готов");

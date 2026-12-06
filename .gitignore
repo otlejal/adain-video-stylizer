@@ -11,6 +11,11 @@ out_*/
 *.avi
 *.webm
 
+# app runtime
+app/uploads/
+app/outputs/
+app/.browser-profile/
+
 # python
 __pycache__/
 *.pyc

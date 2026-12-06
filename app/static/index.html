@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AdaIN Video Stylizer</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="dot"></span>
+    <h1>AdaIN Video Stylizer</h1>
+  </div>
+  <div class="status" id="status">готов</div>
+</header>
+
+<main class="layout">
+
+  <!-- ── источник ─────────────────────────────────────── -->
+  <section class="panel">
+    <h2>Видео</h2>
+    <div class="dropzone" id="dropzone">
+      <input type="file" id="videoInput" accept="video/*" hidden>
+      <div class="dz-inner">
+        <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true">
+          <path d="M12 16V4m0 0L7 9m5-5 5 5M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"
+                fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <p>Перетащи видео или нажми</p>
+        <small>mp4, mov, mkv, webm</small>
+      </div>
+    </div>
+    <div class="fileinfo" id="fileinfo" hidden></div>
+  </section>
+
+  <!-- ── стили ────────────────────────────────────────── -->
+  <section class="panel styles-panel">
+    <div class="panel-head">
+      <h2>Стиль</h2>
+      <label class="btn ghost small">
+        + Добавить
+        <input type="file" id="styleInput" accept="image/*" hidden>
+      </label>
+    </div>
+    <div class="style-grid" id="styleGrid"></div>
+  </section>
+
+  <!-- ── настройки ────────────────────────────────────── -->
+  <section class="panel">
+    <h2>Вывод</h2>
+
+    <label class="field">
+      <span>Размер</span>
+      <select id="sizePreset">
+        <option value="1" selected>Как в исходнике</option>
+        <option value="0.75">75 %</option>
+        <option value="0.5">50 %</option>
+        <option value="custom">Свои размеры</option>
+      </select>
+    </label>
+
+    <div class="row" id="customSize" hidden>
+      <label class="field"><span>Ширина</span><input type="number" id="width" value="1080" min="64" step="8"></label>
+      <label class="field"><span>Высота</span><input type="number" id="height" value="1440" min="64" step="8"></label>
+    </div>
+
+    <small class="hint" id="sizeHint">—</small>
+
+    <label class="field">
+      <span>Сила стиля <b id="alphaVal">0.90</b></span>
+      <input type="range" id="alpha" min="0" max="1" step="0.05" value="0.9">
+    </label>
+
+    <label class="field">
+      <span>Качество (CRF) <b id="crfVal">20</b></span>
+      <input type="range" id="crf" min="14" max="28" step="1" value="20">
+    </label>
+
+    <label class="field">
+      <span>Батч (память GPU)</span>
+      <input type="number" id="batch" value="12" min="1" max="32">
+    </label>
+
+    <label class="field">
+      <span>Кодировщик</span>
+      <select id="encoder">
+        <option value="nvenc" selected>NVENC (быстро)</option>
+        <option value="libx264">x264 (совместимо)</option>
+      </select>
+    </label>
+
+    <label class="field">
+      <span>Длина превью</span>
+      <select id="previewFrames">
+        <option value="60">2 секунды</option>
+        <option value="150" selected>5 секунд</option>
+        <option value="450">15 секунд</option>
+        <option value="0">Весь ролик</option>
+      </select>
+    </label>
+  </section>
+</main>
+
+<!-- ── действия ───────────────────────────────────────── -->
+<section class="actionbar">
+  <div class="buttons">
+    <button class="btn primary" id="renderPreview" disabled>Превью</button>
+    <button class="btn" id="renderFull" disabled>Рендер полностью</button>
+    <button class="btn danger" id="cancelBtn" hidden>Остановить</button>
+    <button class="btn ghost" id="revealBtn" hidden>Открыть папку</button>
+  </div>
+  <div class="progress-wrap" id="progressWrap" hidden>
+    <div class="progress"><div class="bar" id="bar"></div></div>
+    <div class="progress-meta">
+      <span id="progressText">—</span>
+      <span id="etaText"></span>
+    </div>
+  </div>
+</section>
+
+<section class="panel log-panel" id="logPanel" hidden>
+  <div class="panel-head"><h2>Лог</h2></div>
+  <pre id="log"></pre>
+</section>
+
+<section class="panel result-panel" id="resultPanel" hidden>
+  <div class="panel-head"><h2>Результат</h2><span class="muted" id="resultMeta"></span></div>
+  <video id="result" controls playsinline></video>
+</section>
+
+<script src="/app.js"></script>
+</body>
+</html>

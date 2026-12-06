@@ -14,12 +14,15 @@ import queue
 import subprocess
 import threading
 import time
+import warnings
 
 import numpy as np
 import torch
 from PIL import Image
 
 from adain_common import ROOT, adain, calc_mean_std, load_decoder, load_vgg
+
+warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
 
 
 def main() -> None:
@@ -172,6 +175,9 @@ def main() -> None:
         if ready < batch:
             continue
         take = ready - (ready % batch)
+        take = min(take, limit - done)
+        if take <= 0:
+            break
         drain(pend[: take * frame_bytes], take)
         pend = pend[take * frame_bytes :]
         if done >= limit:
