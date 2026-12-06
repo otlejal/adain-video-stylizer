@@ -192,6 +192,34 @@ camera is refused while a file render is in progress (both compete for the same 
 
 ---
 
+## Backends
+
+The style model is pluggable. `backends.py` exposes one interface — frames in, frames out — and
+the UI, the file renderer and the camera all pick a backend by name.
+
+| Backend | Models | Cost (640×480) | Style source |
+|---|---|---|---|
+| `adain` | any image in `styles/` | ~13 ms | a reference picture |
+| `faststyle` | `candy`, `mosaic`, `rain_princess`, `udnie` | ~8 ms | baked into the weights |
+
+`faststyle` is the Johnson feed-forward network: one small net per style, ~6 MB, and no VGG in the
+inference path, which is why it is faster. Its checkpoints ship with useless running statistics, so
+`backends.py` rebuilds the network with batch normalisation and feeds it pixels in 0..255, as the
+original repo does.
+
+```bash
+# camera and file page both list the backends
+python adain_v4.py --backend faststyle --style udnie --source in.mp4 --out out.mp4
+```
+
+Adding a backend is one class with `models()` and `stylize()`; register it in `BACKENDS`.
+
+**Not included yet:** AdaAttN and SANet. Both are research repos that publish weights through
+Google Drive, and their model code is not packaged. WCT2 does keep its checkpoints in the repo
+(`model_checkpoints/`), so it is the next realistic candidate.
+
+---
+
 ## Styles
 
 Six references ship with the repo:

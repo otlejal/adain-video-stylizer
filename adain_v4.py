@@ -20,7 +20,8 @@ import numpy as np
 import torch
 from PIL import Image
 
-from adain_common import ROOT, adain, calc_mean_std, load_decoder, load_vgg
+from adain_common import ROOT
+from backends import get_backend
 
 warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
 
@@ -39,11 +40,15 @@ def main() -> None:
     ap.add_argument("--fps", default=None, help="output fps; default = source")
     ap.add_argument("--max-frames", type=int, default=0, help="0 = all")
     ap.add_argument("--encoder", default="nvenc", choices=["nvenc", "libx264"])
+    ap.add_argument("--backend", default="adain", help="style backend, see backends.py")
     args = ap.parse_args()
 
-    style_path = ROOT / "styles" / f"{args.style}.png"
-    if not style_path.is_file():
-        raise SystemExit(f"style not found: {style_path}")
+    import backends
+
+    backend = backends.get_backend(args.backend)
+    available = [m.name for m in backend.models()]
+    if args.style not in available:
+        raise SystemExit(f"model {args.style!r} not available for {args.backend}; pick from {available}")
 
     W, H = args.width, args.height
     # VGG pools with ceil(), so the decoder restores ceil(size/8)*8 pixels.
@@ -53,16 +58,11 @@ def main() -> None:
     half = device.type == "cuda"
     torch.backends.cudnn.benchmark = True
 
-    vgg = load_vgg(device, half)
-    decoder = load_decoder(device, half)
-
     def prep(arr: np.ndarray) -> torch.Tensor:
-        t = torch.from_numpy(arr).permute(0, 3, 1, 2).float().div_(255.0)
-        return t.half().to(device) if half else t.to(device)
+        return torch.from_numpy(arr).permute(0, 3, 1, 2).float().div_(255.0)
 
-    style_arr = np.asarray(Image.open(style_path).convert("RGB"))[None]
-    with torch.inference_mode():
-        s_mean, s_std = calc_mean_std(vgg(prep(style_arr)))
+    # warm up so the first real frame is not the one paying for cuDNN autotuning
+    backend.stylize(torch.zeros(1, 3, H, W), args.style, args.alpha)
 
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0",
@@ -137,12 +137,7 @@ def main() -> None:
         nonlocal batch, done
         while True:
             try:
-                with torch.inference_mode():
-                    content_f = vgg(prep(arr))
-                    c_mean, c_std = calc_mean_std(content_f)
-                    target = (content_f - c_mean) / c_std * s_std + s_mean
-                    target = args.alpha * target + (1 - args.alpha) * content_f
-                    out = decoder(target).float().clamp(0, 1)
+                out = backend.stylize(prep(arr), args.style, args.alpha)
                 break
             except torch.cuda.OutOfMemoryError:
                 gc.collect()

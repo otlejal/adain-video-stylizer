@@ -192,6 +192,7 @@ async def upload_video(file: UploadFile = File(...)):
 
 class RenderRequest(BaseModel):
     video_id: str
+    backend: str = "adain"
     style: str
     alpha: float = 0.9
     width: int = 0
@@ -222,6 +223,7 @@ def start_render(req: RenderRequest):
         sys.executable, str(PIPELINE),
         "--source", str(source),
         "--out", str(out),
+        "--backend", req.backend,
         "--style", req.style,
         "--alpha", str(req.alpha),
         "--width", str(width),
@@ -398,8 +400,45 @@ def cameras():
     return {"cameras": names}
 
 
+@app.get("/api/backends")
+def get_backends():
+    import backends
+
+    return {"backends": backends.catalogue()}
+
+
+def _sample_image() -> Path:
+    """A fixed content image used to render model thumbnails."""
+    path = OUTPUTS / "sample.png"
+    if not path.is_file():
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+            "-i", "testsrc2=size=320x240:rate=1", "-frames:v", "1", str(path),
+        ], check=True)
+    return path
+
+
+@app.get("/api/model_preview/{backend}/{name}")
+def model_preview(backend: str, name: str):
+    import torch
+
+    import backends
+
+    out_path = OUTPUTS / f"preview_{backend}_{name}.png"
+    if not out_path.is_file():
+        b = backends.get_backend(backend)
+        arr = np.asarray(Image.open(_sample_image()).convert("RGB"))
+        x = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0).float().div_(255.0)
+        out = b.stylize(x, name, 1.0)[0]
+        Image.fromarray(
+            (out.cpu().permute(1, 2, 0).numpy() * 255).clip(0, 255).astype("uint8")
+        ).save(out_path)
+    return FileResponse(out_path, media_type="image/png")
+
+
 class RealtimeRequest(BaseModel):
     camera: str
+    backend: str = "adain"
     style: str = "brightkaleido"
     alpha: float = 0.9
     width: int = 640
@@ -412,7 +451,7 @@ class RealtimeRequest(BaseModel):
 @app.post("/api/realtime/start")
 def realtime_start(req: RealtimeRequest):
     if _render_lock.locked():
-        raise HTTPException(409, "РёРґС‘С‚ СЂРµРЅРґРµСЂ С„Р°Р№Р»Р°, РґРѕР¶РґРёС‚РµСЃСЊ РѕРєРѕРЅС‡Р°РЅРёСЏ")
+        raise HTTPException(409, "идёт рендер файла, дождитесь окончания")
 
     _stop_realtime()
 
@@ -425,32 +464,25 @@ def realtime_start(req: RealtimeRequest):
         proc_h = -(-(max(240, height // 2)) // 8) * 8
     else:
         proc_w, proc_h = width, height
-    style_path = STYLES / f"{req.style}.png"
-    if not style_path.is_file():
-        raise HTTPException(400, "РЅРµРёР·РІРµСЃС‚РЅС‹Р№ СЃС‚РёР»СЊ")
+    import backends
 
-    models = get_models()
-    import torch
-    from adain_common import adain, calc_mean_std
-
-    device = models["device"]
-    half = models["half"]
-    vgg, decoder = models["vgg"], models["decoder"]
+    backend = backends.get_backend(req.backend)
+    available = [m.name for m in backend.models()]
+    if req.style not in available:
+        raise HTTPException(400, f"модель {req.style} недоступна для {req.backend}")
 
     def prep(arr: np.ndarray) -> "torch.Tensor":
-        t = torch.from_numpy(arr).permute(0, 3, 1, 2).float().div_(255.0)
-        return t.half().to(device) if half else t.to(device)
+        import torch as _torch
 
-    style_arr = np.asarray(Image.open(style_path).convert("RGB"))[None]
-    with torch.inference_mode():
-        realtime.stats[(req.style, style_path.stat().st_mtime)] = calc_mean_std(vgg(prep(style_arr)))
-        # warm up before the camera opens: cuDNN autotuning and the first CUDA kernels
-        # would otherwise land on the first live frame and show as a black delay
-        dummy = torch.zeros((1, 3, proc_h, proc_w), device=device,
-                            dtype=torch.float16 if half else torch.float32)
-        decoder(vgg(dummy))
-        if device.type == "cuda":
-            torch.cuda.synchronize()
+        return _torch.from_numpy(arr).permute(0, 3, 1, 2).float().div_(255.0)
+
+    # warm up before the camera opens: cuDNN autotuning and the first CUDA kernels
+    # would otherwise land on the first live frame and show as a black delay
+    import torch
+
+    backend.stylize(torch.zeros(1, 3, proc_h, proc_w), req.style, req.alpha)
+    if backend.device.type == "cuda":
+        torch.cuda.synchronize()
 
     proc = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-fflags", "nobuffer", "-flags", "low_delay",
@@ -473,27 +505,13 @@ def realtime_start(req: RealtimeRequest):
     realtime.half_process = bool(req.half_process)
     realtime.style, realtime.camera = req.style, req.camera
     realtime.fps = 0.0
-    realtime.cfg = {"style": req.style, "alpha": req.alpha, "quality": req.quality}
+    realtime.cfg = {"backend": req.backend, "style": req.style, "alpha": req.alpha, "quality": req.quality}
 
     frame_bytes = proc_w * proc_h * 3
     stop = realtime.stop
     realtime.gen += 1
     generation = realtime.gen
     history: list[float] = []
-
-    def style_stats(name: str):
-        path = STYLES / f"{name}.png"
-        if not path.is_file():
-            name = "brightkaleido"
-            path = STYLES / f"{name}.png"
-        key = (name, path.stat().st_mtime)
-        cached = realtime.stats.get(key)
-        if cached is None:
-            with torch.inference_mode():
-                arr = np.asarray(Image.open(path).convert("RGB"))[None]
-                cached = calc_mean_std(vgg(prep(arr)))
-            realtime.stats[key] = cached
-        return cached
 
     def loop() -> None:
         ema = realtime.timings
@@ -540,17 +558,11 @@ def realtime_start(req: RealtimeRequest):
                 t1 = time.perf_counter()
                 realtime.dropped = dropped["n"]
                 cfg = realtime.cfg
-                s_mean, s_std = style_stats(cfg["style"])
                 alpha = cfg["alpha"]
                 arr = np.frombuffer(buf, np.uint8).reshape(proc_h, proc_w, 3)
                 x = prep(arr[None])
                 t2 = time.perf_counter()
-                with torch.inference_mode():
-                    cf = vgg(x)
-                    c_mean, c_std = calc_mean_std(cf)
-                    tgt = (cf - c_mean) / c_std * s_std + s_mean
-                    tgt = alpha * tgt + (1 - alpha) * cf
-                    out = decoder(tgt).float().clamp(0, 1)[0]
+                out = backend.stylize(x, cfg["style"], alpha)[0]
                 if (proc_w, proc_h) != (width, height):
                     # upscale on the GPU: a PIL resize of a 1080p frame costs ~20 ms,
                     # bilinear interpolation on the card is a couple of milliseconds
@@ -558,7 +570,7 @@ def realtime_start(req: RealtimeRequest):
                         out.unsqueeze(0), size=(height, width), mode="bilinear",
                         align_corners=False,
                     )[0]
-                if device.type == "cuda":
+                if backend.device.type == "cuda":
                     torch.cuda.synchronize()
                 t3 = time.perf_counter()
                 frame = (out.cpu().permute(1, 2, 0).numpy() * 255).round().astype(np.uint8)
@@ -623,6 +635,7 @@ def realtime_stop():
 
 
 class RealtimeUpdate(BaseModel):
+    backend: str | None = None
     style: str | None = None
     alpha: float | None = None
     quality: int | None = None
@@ -648,10 +661,14 @@ def realtime_update(req: RealtimeUpdate):
     new_w = req.width or realtime.width
     new_h = req.height or realtime.height
     new_half = realtime.half_process if req.half_process is None else bool(req.half_process)
-    if (new_w, new_h) != (realtime.width, realtime.height) or new_half != realtime.half_process:
+    new_backend = req.backend or realtime.cfg.get("backend", "adain")
+    if ((new_w, new_h) != (realtime.width, realtime.height)
+            or new_half != realtime.half_process
+            or new_backend != realtime.cfg.get("backend")):
         camera = realtime.camera
         realtime_start(RealtimeRequest(
             camera=camera,
+            backend=new_backend,
             style=realtime.cfg["style"],
             alpha=realtime.cfg["alpha"],
             width=new_w,
@@ -674,6 +691,7 @@ def realtime_status():
         "process_width": realtime.proc_w,
         "process_height": realtime.proc_h,
         "style": realtime.cfg.get("style"),
+        "backend": realtime.cfg.get("backend"),
         "alpha": realtime.cfg.get("alpha"),
         "quality": realtime.cfg.get("quality"),
         "camera": realtime.camera,

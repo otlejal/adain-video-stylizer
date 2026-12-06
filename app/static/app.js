@@ -2,6 +2,7 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   video: null,
+  backend: "adain",
   style: null,
   jobId: null,
   timer: null,
@@ -33,41 +34,75 @@ function setStatus(text, busy = false) {
 
 /* ── styles ──────────────────────────────────────────── */
 
+let BACKENDS = [];
+
+async function loadBackends() {
+  const res = await fetch("/api/backends");
+  const { backends } = await res.json();
+  BACKENDS = backends;
+
+  const sel = $("backend");
+  sel.innerHTML = "";
+  for (const b of backends) {
+    const o = document.createElement("option");
+    o.value = b.id;
+    o.textContent = b.label;
+    sel.append(o);
+  }
+  if (!backends.some((b) => b.id === state.backend)) {
+    state.backend = backends.length ? backends[0].id : null;
+  }
+  sel.value = state.backend || "";
+  await loadStyles();
+}
+
 async function loadStyles() {
-  const res = await fetch("/api/styles");
-  const { styles } = await res.json();
+  const entry = BACKENDS.find((b) => b.id === state.backend);
   const grid = $("styleGrid");
   grid.innerHTML = "";
+  if (!entry) return;
 
-  for (const s of styles) {
+  const canDelete = state.backend === "adain";
+  document.querySelector(".styles-panel .btn.ghost").style.display = canDelete ? "" : "none";
+
+  for (const name of entry.models) {
     const card = document.createElement("div");
-    card.className = "style-card" + (s.name === state.style ? " selected" : "");
-    card.dataset.name = s.name;
+    card.className = "style-card" + (name === state.style ? " selected" : "");
+    card.dataset.name = name;
 
     const img = document.createElement("img");
-    img.src = s.url;
-    img.alt = s.name;
+    img.src = `/api/model_preview/${encodeURIComponent(state.backend)}/${encodeURIComponent(name)}`;
+    img.alt = name;
     img.loading = "lazy";
 
     const label = document.createElement("div");
     label.className = "label";
-    label.textContent = s.name;
+    label.textContent = name;
 
-    const del = document.createElement("button");
-    del.className = "del";
-    del.textContent = "×";
-    del.title = "Удалить стиль";
-    del.onclick = (e) => {
-      e.stopPropagation();
-      removeStyle(s.name);
-    };
+    card.append(img, label);
 
-    card.append(img, label, del);
-    card.onclick = () => selectStyle(s.name);
+    if (canDelete) {
+      const del = document.createElement("button");
+      del.className = "del";
+      del.textContent = "×";
+      del.title = "Удалить стиль";
+      del.onclick = (e) => {
+        e.stopPropagation();
+        removeStyle(name);
+      };
+      card.append(del);
+    }
+
+    card.onclick = () => selectStyle(name);
     grid.append(card);
   }
 
-  if (!state.style && styles.length) selectStyle(styles[0].name);
+  if (!entry.models.includes(state.style)) {
+    state.style = entry.models[0] || null;
+    document.querySelectorAll(".style-card").forEach((el) => {
+      el.classList.toggle("selected", el.dataset.name === state.style);
+    });
+  }
   updateButtons();
 }
 
@@ -181,6 +216,7 @@ async function startRender(preview) {
 
   const body = {
     video_id: state.video.id,
+    backend: state.backend,
     style: state.style,
     alpha: +$("alpha").value,
     width: size.w,
@@ -304,6 +340,12 @@ $("styleInput").addEventListener("change", (e) => {
   if (e.target.files[0]) addStyle(e.target.files[0]);
 });
 
+$("backend").addEventListener("change", async (e) => {
+  state.backend = e.target.value;
+  state.style = null;
+  await loadStyles();
+});
+
 $("sizePreset").addEventListener("change", updateSizeHint);
 $("width").addEventListener("input", updateSizeHint);
 $("height").addEventListener("input", updateSizeHint);
@@ -341,5 +383,5 @@ $("quitBtn").addEventListener("click", async () => {
     '<p style="padding:40px;font:16px system-ui;color:#8b94a3">Сервер остановлен. Окно можно закрыть.</p>';
 });
 
-loadStyles();
+loadBackends();
 setStatus("готов");

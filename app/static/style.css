@@ -89,6 +89,8 @@ h2 { font-size: 13px; letter-spacing: .04em; text-transform: uppercase; color: v
 .fileinfo .name { font-weight: 600; word-break: break-all; }
 
 /* ── styles ───────────────────────────────────────────── */
+.field.compact { margin-bottom: 10px; }
+
 .style-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));

@@ -15,6 +15,7 @@ function pushLive() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        backend: $("backend").value,
         style: $("style").value,
         alpha: +$("alpha").value,
         quality: +$("quality").value,
@@ -56,19 +57,35 @@ async function loadCameras() {
   }
 }
 
-async function loadStyles() {
-  const res = await fetch("/api/styles");
-  const { styles } = await res.json();
-  const sel = $("style");
+let BACKENDS = [];
+
+async function loadBackends() {
+  const res = await fetch("/api/backends");
+  const { backends } = await res.json();
+  BACKENDS = backends;
+  const sel = $("backend");
   sel.innerHTML = "";
-  for (const s of styles) {
+  for (const b of backends) {
     const o = document.createElement("option");
-    o.value = s.name;
-    o.textContent = s.name;
+    o.value = b.id;
+    o.textContent = b.label;
     sel.append(o);
   }
-  const preferred = styles.find((s) => s.name === "brightkaleido");
-  if (preferred) sel.value = "brightkaleido";
+  await loadStyles();
+}
+
+async function loadStyles() {
+  const entry = BACKENDS.find((b) => b.id === $("backend").value);
+  const sel = $("style");
+  sel.innerHTML = "";
+  if (!entry) return;
+  for (const name of entry.models) {
+    const o = document.createElement("option");
+    o.value = name;
+    o.textContent = name;
+    sel.append(o);
+  }
+  if (entry.models.includes("brightkaleido")) sel.value = "brightkaleido";
 }
 
 function showPreview(on, message) {
@@ -92,6 +109,7 @@ async function start() {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       camera: $("camera").value,
+      backend: $("backend").value,
       style: $("style").value,
       alpha: +$("alpha").value,
       width: w,
@@ -165,6 +183,10 @@ $("quality").addEventListener("input", (e) => {
   pushLive();
 });
 $("style").addEventListener("change", pushLive);
+$("backend").addEventListener("change", async () => {
+  await loadStyles();
+  pushLive();
+});
 function applyAspect() {
   const [w, h] = $("size").value.split("x").map(Number);
   $("streamBox").style.aspectRatio = `${w} / ${h}`;
@@ -187,7 +209,7 @@ $("streamUrl").value = STREAM_URL;
 applyAspect();
 showPreview(false);
 loadCameras();
-loadStyles();
+loadBackends();
 setStatus("остановлено");
 
 $("quitBtn").addEventListener("click", async () => {

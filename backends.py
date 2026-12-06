@@ -1,0 +1,254 @@
+"""Style backends: one interface, several models.
+
+Every backend takes a batch of frames (N, 3, H, W) in [0, 1] and returns stylized frames of the
+same shape. The app and the file pipeline only talk to this interface, so a new model means a new
+class here and nothing else.
+
+    adain     — VGG19 + AdaIN. Any reference image, ~14 ms/frame at 640x480.
+    faststyle — Johnson feed-forward nets. One net per style, ~4 ms/frame at 640x480.
+"""
+
+from __future__ import annotations
+
+import pathlib
+from dataclasses import dataclass
+
+import torch
+import torch.nn as nn
+from PIL import Image
+
+ROOT = pathlib.Path(__file__).resolve().parent
+STYLES = ROOT / "styles"
+FASTSTYLES = ROOT / "faststyles"
+
+
+@dataclass(frozen=True)
+class StyleModel:
+    backend: str
+    name: str
+    label: str
+
+    @property
+    def id(self) -> str:
+        return f"{self.backend}:{self.name}"
+
+
+class Backend:
+    id = ""
+    label = ""
+
+    def __init__(self, device: torch.device, half: bool = True) -> None:
+        self.device = device
+        self.half = half
+
+    def models(self) -> list[StyleModel]:
+        raise NotImplementedError
+
+    def stylize(self, x: torch.Tensor, model: str, alpha: float) -> torch.Tensor:
+        """x: (N, 3, H, W) float32 in [0, 1] -> same shape."""
+        raise NotImplementedError
+
+    def warmup(self, height: int, width: int) -> None:
+        with torch.inference_mode():
+            self.stylize(torch.zeros(1, 3, height, width, device=self.device), self.models()[0].name, 1.0)
+
+
+# ── AdaIN ─────────────────────────────────────────────────────────────────────
+
+class AdainBackend(Backend):
+    id = "adain"
+    label = "AdaIN (любая картинка)"
+
+    def __init__(self, device: torch.device, half: bool = True) -> None:
+        super().__init__(device, half)
+        from adain_common import load_decoder, load_vgg
+
+        self.vgg = load_vgg(device, half)
+        self.decoder = load_decoder(device, half)
+        self._stats: dict = {}
+
+    def models(self) -> list[StyleModel]:
+        return [StyleModel(self.id, p.stem, p.stem) for p in sorted(STYLES.glob("*.png"))]
+
+    def _style_stats(self, name: str):
+        path = STYLES / f"{name}.png"
+        if not path.is_file():
+            raise KeyError(f"style {name} not found")
+        key = (name, path.stat().st_mtime)
+        if key not in self._stats:
+            arr = torch.from_numpy(
+                __import__("numpy").asarray(Image.open(path).convert("RGB"))
+            ).permute(2, 0, 1).unsqueeze(0).float().div_(255.0).to(self.device)
+            if self.half:
+                arr = arr.half()
+            from adain_common import calc_mean_std
+
+            with torch.inference_mode():
+                self._stats[key] = calc_mean_std(self.vgg(arr))
+        return self._stats[key]
+
+    def stylize(self, x: torch.Tensor, model: str, alpha: float) -> torch.Tensor:
+        from adain_common import adain, calc_mean_std
+
+        s_mean, s_std = self._style_stats(model)
+        t = x.to(self.device)
+        t = t.half() if self.half else t
+        with torch.inference_mode():
+            content_f = self.vgg(t)
+            c_mean, c_std = calc_mean_std(content_f)
+            target = (content_f - c_mean) / c_std * s_std + s_mean
+            target = alpha * target + (1 - alpha) * content_f
+            out = self.decoder(target)
+        return out.float().clamp(0, 1)
+
+
+# ── Johnson feed-forward ──────────────────────────────────────────────────────
+
+class _ConvLayer(nn.Module):
+    def __init__(self, in_ch: int, out_ch: int, kernel: int, stride: int) -> None:
+        super().__init__()
+        self.reflection_pad = nn.ReflectionPad2d(kernel // 2)
+        self.conv2d = nn.Conv2d(in_ch, out_ch, kernel, stride)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.conv2d(self.reflection_pad(x))
+
+
+class _ResidualBlock(nn.Module):
+    def __init__(self, channels: int, track_stats: bool = False) -> None:
+        super().__init__()
+        self.conv1 = _ConvLayer(channels, channels, 3, 1)
+        self.in1 = nn.InstanceNorm2d(channels, affine=True, track_running_stats=track_stats)
+        self.conv2 = _ConvLayer(channels, channels, 3, 1)
+        self.in2 = nn.InstanceNorm2d(channels, affine=True, track_running_stats=track_stats)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x + self.in2(self.conv2(torch.relu(self.in1(self.conv1(x)))))
+
+
+class _UpsampleConvLayer(nn.Module):
+    def __init__(self, in_ch: int, out_ch: int, kernel: int, stride: int, upsample: int | None) -> None:
+        super().__init__()
+        self.reflection_pad = nn.ReflectionPad2d(kernel // 2)
+        self.conv2d = nn.Conv2d(in_ch, out_ch, kernel, stride)
+        self.upsample = nn.Upsample(scale_factor=upsample, mode="nearest") if upsample else None
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.upsample is not None:
+            x = self.upsample(x)
+        return self.conv2d(self.reflection_pad(x))
+
+
+class _TransformerNet(nn.Module):
+    """The pytorch/examples fast_neural_style network (Johnson et al.).
+
+    The shipped checkpoints carry useless running statistics, so InstanceNorm must use
+    batch statistics; input is expected in 0..255 like in the original repo.
+    """
+
+    def __init__(self, track_stats: bool = False) -> None:
+        super().__init__()
+
+        def norm(ch: int) -> nn.InstanceNorm2d:
+            return nn.InstanceNorm2d(ch, affine=True, track_running_stats=track_stats)
+
+        self.conv1 = _ConvLayer(3, 32, 9, 1)
+        self.in1 = norm(32)
+        self.conv2 = _ConvLayer(32, 64, 3, 2)
+        self.in2 = norm(64)
+        self.conv3 = _ConvLayer(64, 128, 3, 2)
+        self.in3 = norm(128)
+        self.res1 = _ResidualBlock(128, track_stats)
+        self.res2 = _ResidualBlock(128, track_stats)
+        self.res3 = _ResidualBlock(128, track_stats)
+        self.res4 = _ResidualBlock(128, track_stats)
+        self.res5 = _ResidualBlock(128, track_stats)
+        self.deconv1 = _UpsampleConvLayer(128, 64, 3, 1, 2)
+        self.in4 = norm(64)
+        self.deconv2 = _UpsampleConvLayer(64, 32, 3, 1, 2)
+        self.in5 = norm(32)
+        self.deconv3 = _ConvLayer(32, 3, 9, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        y = torch.relu(self.in1(self.conv1(x)))
+        y = torch.relu(self.in2(self.conv2(y)))
+        y = torch.relu(self.in3(self.conv3(y)))
+        y = self.res1(y)
+        y = self.res2(y)
+        y = self.res3(y)
+        y = self.res4(y)
+        y = self.res5(y)
+        y = torch.relu(self.in4(self.deconv1(y)))
+        y = torch.relu(self.in5(self.deconv2(y)))
+        return self.deconv3(y)
+
+
+class FastStyleBackend(Backend):
+    id = "faststyle"
+    label = "Fast style (7 МБ, быстрый)"
+
+    def __init__(self, device: torch.device, half: bool = True) -> None:
+        super().__init__(device, half)
+        self._nets: dict = {}
+
+    def models(self) -> list[StyleModel]:
+        return [StyleModel(self.id, p.stem, p.stem) for p in sorted(FASTSTYLES.glob("*.pth"))]
+
+    def _net(self, name: str) -> nn.Module:
+        if name not in self._nets:
+            path = FASTSTYLES / f"{name}.pth"
+            if not path.is_file():
+                raise KeyError(f"model {name} not found")
+            state = torch.load(path, map_location="cpu", weights_only=True)
+            # drop the unusable running statistics, the net normalises per instance
+            state = {k: v for k, v in state.items()
+                     if not k.endswith(("running_mean", "running_var", "num_batches_tracked"))}
+            net = _TransformerNet(track_stats=False)
+            net.load_state_dict(state)
+            net = net.to(self.device).eval().requires_grad_(False)
+            if self.half:
+                net = net.half()
+            self._nets[name] = net
+        return self._nets[name]
+
+    def stylize(self, x: torch.Tensor, model: str, alpha: float) -> torch.Tensor:
+        net = self._net(model)
+        x = x.to(self.device)
+        t = (x * 255.0).half() if self.half else x * 255.0
+        with torch.inference_mode():
+            out = (net(t) / 255.0).float().clamp(0, 1)
+        return alpha * out + (1 - alpha) * x
+
+
+# ── registry ──────────────────────────────────────────────────────────────────
+
+BACKENDS: dict[str, type[Backend]] = {
+    AdainBackend.id: AdainBackend,
+    FastStyleBackend.id: FastStyleBackend,
+}
+
+_instances: dict[str, Backend] = {}
+
+
+def get_backend(name: str, device: torch.device | None = None, half: bool | None = None) -> Backend:
+    if device is None:
+        device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+    if half is None:
+        half = device.type == "cuda"
+    if name not in _instances:
+        if name not in BACKENDS:
+            raise KeyError(f"unknown backend {name}")
+        _instances[name] = BACKENDS[name](device, half)
+    return _instances[name]
+
+
+def catalogue() -> list[dict]:
+    """What the UI shows: every backend with its models, without loading weights."""
+    out = []
+    for name, cls in BACKENDS.items():
+        if name == AdainBackend.id:
+            models = [p.stem for p in sorted(STYLES.glob("*.png"))]
+        else:
+            models = [p.stem for p in sorted(FASTSTYLES.glob("*.pth"))]
+        out.append({"id": name, "label": cls.label, "models": models})
+    return out
