@@ -408,14 +408,8 @@ def get_backends():
 
 
 def _sample_image() -> Path:
-    """A fixed content image used to render model thumbnails."""
-    path = OUTPUTS / "sample.png"
-    if not path.is_file():
-        subprocess.run([
-            "ffmpeg", "-v", "error", "-y", "-f", "lavfi",
-            "-i", "testsrc2=size=320x240:rate=1", "-frames:v", "1", str(path),
-        ], check=True)
-    return path
+    """Neutral content image used to render model thumbnails."""
+    return ROOT / "assets" / "sample.png"
 
 
 @app.get("/api/model_preview/{backend}/{name}")

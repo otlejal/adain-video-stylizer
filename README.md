@@ -200,23 +200,46 @@ the UI, the file renderer and the camera all pick a backend by name.
 | Backend | Models | Cost (640×480) | Style source |
 |---|---|---|---|
 | `adain` | any image in `styles/` | ~13 ms | a reference picture |
-| `faststyle` | `candy`, `mosaic`, `rain_princess`, `udnie` | ~8 ms | baked into the weights |
+| `faststyle` | `candy`, `mosaic`, `rain_princess`, `udnie` + your trained ones | ~8 ms | baked into the weights |
+| `wct2` | any image in `styles/` | ~290 ms | a reference picture |
 
 `faststyle` is the Johnson feed-forward network: one small net per style, ~6 MB, and no VGG in the
 inference path, which is why it is faster. Its checkpoints ship with useless running statistics, so
 `backends.py` rebuilds the network with batch normalisation and feeds it pixels in 0..255, as the
 original repo does.
 
+`wct2` (clovaai/WCT2, MIT) transfers per wavelet band with a whitening-colouring transform, which
+holds edges better than AdaIN at the cost of an SVD per level. Use it for files, not for the camera.
+
 ```bash
-# camera and file page both list the backends
 python adain_v4.py --backend faststyle --style udnie --source in.mp4 --out out.mp4
+python adain_v4.py --backend wct2 --style liquid --source in.mp4 --out out.mp4
 ```
 
 Adding a backend is one class with `models()` and `stylize()`; register it in `BACKENDS`.
 
-**Not included yet:** AdaAttN and SANet. Both are research repos that publish weights through
-Google Drive, and their model code is not packaged. WCT2 does keep its checkpoints in the repo
-(`model_checkpoints/`), so it is the next realistic candidate.
+### Training your own fast style
+
+`train_faststyle.py` turns a style picture plus your own footage into a ~6 MB model that then shows
+up in the UI automatically:
+
+```bash
+# content from a video
+python train_faststyle.py --style styles/liquid.png --video den.mp4 --name liquid_fast --steps 2000
+# or from a folder of images
+python train_faststyle.py --style styles/liquid.png --content app/uploads --steps 2000
+```
+
+On a 3080 Ti it runs at ~19 iterations/s, so 2000 steps take about two minutes. Tips:
+
+- `--style-weight` (default `2e3`) is the knob between content fidelity and style strength; the
+  result inherits the reference's brightness, so a dark style gives a dark video;
+- lower `--lr` to `1e-4` if the loss turns into `nan` (gradients are clipped, but a high rate still
+  diverges on some styles);
+- 1500–3000 steps is a good range; more only helps for a very detailed style.
+
+**Not included:** AdaAttN and SANet. Both publish weights only through Google Drive and ship as
+research repos rather than packages, so they cannot be fetched reproducibly.
 
 ---
 

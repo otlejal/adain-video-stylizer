@@ -220,11 +220,94 @@ class FastStyleBackend(Backend):
         return alpha * out + (1 - alpha) * x
 
 
+# ── WCT2 (wavelet whitening-colouring) ───────────────────────────────────────
+
+class Wct2Backend(Backend):
+    """Whitening-colouring transform on wavelet features (clovaai/WCT2).
+
+    Keeps structure better than AdaIN because the transfer happens per wavelet band, but the SVD
+    per level makes it much slower — fine for files, too slow for a live camera.
+    """
+
+    id = "wct2"
+    label = "WCT2 (детали, медленный)"
+
+    def __init__(self, device: torch.device, half: bool = True) -> None:
+        # SVD is stable only in fp32, so this backend never runs in half precision
+        super().__init__(device, half=False)
+        from wct2.core import feature_wct
+        from wct2.model import WaveDecoder, WaveEncoder
+
+        self._feature_wct = feature_wct
+        self.encoder = WaveEncoder("sum").to(device).eval()
+        self.decoder = WaveDecoder("sum").to(device).eval()
+        self.encoder.load_state_dict(
+            torch.load(ROOT / "wct2" / "wave_encoder_sum_l4.pth", map_location="cpu", weights_only=True)
+        )
+        self.decoder.load_state_dict(
+            torch.load(ROOT / "wct2" / "wave_decoder_sum_l4.pth", map_location="cpu", weights_only=True)
+        )
+        self.encoder.requires_grad_(False)
+        self.decoder.requires_grad_(False)
+        self._style_cache: dict = {}
+
+    def models(self) -> list[StyleModel]:
+        return [StyleModel(self.id, p.stem, p.stem) for p in sorted(STYLES.glob("*.png"))]
+
+    def _all_features(self, x: torch.Tensor):
+        skips: dict = {}
+        feats: dict = {"encoder": {}, "decoder": {}}
+        with torch.inference_mode():
+            for level in (1, 2, 3, 4):
+                x = self.encoder.encode(x, skips, level)
+                feats["encoder"][level] = x
+            for level in (4, 3, 2):
+                x = self.decoder.decode(x, skips, level)
+                feats["decoder"][level - 1] = x
+        return feats, skips
+
+    def _style(self, name: str):
+        path = STYLES / f"{name}.png"
+        if not path.is_file():
+            raise KeyError(f"style {name} not found")
+        key = (name, path.stat().st_mtime)
+        if key not in self._style_cache:
+            arr = torch.from_numpy(
+                __import__("numpy").asarray(Image.open(path).convert("RGB"))
+            ).permute(2, 0, 1).unsqueeze(0).float().div_(255.0).to(self.device)
+            self._style_cache[key] = self._all_features(arr)
+        return self._style_cache[key]
+
+    def stylize(self, x: torch.Tensor, model: str, alpha: float) -> torch.Tensor:
+        style_feats, style_skips = self._style(model)
+        device = self.device
+        skips: dict = {}
+        y = x.to(device).float()
+        with torch.inference_mode():
+            for level in (1, 2, 3, 4):
+                y = self.encoder.encode(y, skips, level)
+                y = self._feature_wct(y, style_feats["encoder"][level], alpha=alpha, device=device)
+            for skip_level in ("pool1", "pool2", "pool3"):
+                for component in (0, 1, 2):
+                    skips[skip_level][component] = self._feature_wct(
+                        skips[skip_level][component],
+                        style_skips[skip_level][component],
+                        alpha=alpha,
+                        device=device,
+                    )
+            for level in (4, 3, 2, 1):
+                if level in style_feats["decoder"]:
+                    y = self._feature_wct(y, style_feats["decoder"][level], alpha=alpha, device=device)
+                y = self.decoder.decode(y, skips, level)
+        return y.clamp(0, 1)
+
+
 # ── registry ──────────────────────────────────────────────────────────────────
 
 BACKENDS: dict[str, type[Backend]] = {
     AdainBackend.id: AdainBackend,
     FastStyleBackend.id: FastStyleBackend,
+    Wct2Backend.id: Wct2Backend,
 }
 
 _instances: dict[str, Backend] = {}
@@ -246,9 +329,9 @@ def catalogue() -> list[dict]:
     """What the UI shows: every backend with its models, without loading weights."""
     out = []
     for name, cls in BACKENDS.items():
-        if name == AdainBackend.id:
-            models = [p.stem for p in sorted(STYLES.glob("*.png"))]
-        else:
+        if name == FastStyleBackend.id:
             models = [p.stem for p in sorted(FASTSTYLES.glob("*.pth"))]
+        else:
+            models = [p.stem for p in sorted(STYLES.glob("*.png"))]
         out.append({"id": name, "label": cls.label, "models": models})
     return out
