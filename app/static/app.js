@@ -333,5 +333,13 @@ $("revealBtn").addEventListener("click", async () => {
 
 /* ── init ────────────────────────────────────────────── */
 
+$("quitBtn").addEventListener("click", async () => {
+  if (!confirm("Остановить сервер? Рендер, если идёт, прервётся.")) return;
+  await fetch("/api/shutdown", { method: "POST" });
+  window.close();
+  document.body.innerHTML =
+    '<p style="padding:40px;font:16px system-ui;color:#8b94a3">Сервер остановлен. Окно можно закрыть.</p>';
+});
+
 loadStyles();
 setStatus("готов");

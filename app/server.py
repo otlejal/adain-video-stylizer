@@ -6,6 +6,7 @@ parsed for progress. That keeps the GPU work out of the server process and the C
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -17,13 +18,17 @@ import time
 import uuid
 from pathlib import Path
 
+import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
 from pydantic import BaseModel
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+sys.path.insert(0, str(ROOT))
+
 STYLES = ROOT / "styles"
 PIPELINE = ROOT / "adain_v4.py"
 UPLOADS = HERE / "uploads"
@@ -295,6 +300,224 @@ def reveal(payload: dict):
 def health():
     busy = _render_lock.locked()
     return {"ok": True, "busy": busy, "styles": len(list_styles())}
+
+
+@app.post("/api/shutdown")
+def shutdown():
+    """Quit the local app. The window can be reopened by running launcher.py again."""
+
+    def die() -> None:
+        time.sleep(0.4)
+        os._exit(0)
+
+    threading.Thread(target=die, daemon=True).start()
+    return {"bye": True}
+
+
+# ── live camera ───────────────────────────────────────────────────────────────
+# ffmpeg grabs the webcam over DirectShow, every frame goes through AdaIN and is encoded
+# to JPEG once; that single JPEG is fanned out to /api/stream.mjpg subscribers.
+
+_models: dict = {}
+
+
+def get_models():
+    if "vgg" not in _models:
+        import torch
+        from adain_common import load_decoder, load_vgg
+
+        device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+        half = device.type == "cuda"
+        _models["device"] = device
+        _models["half"] = half
+        _models["vgg"] = load_vgg(device, half)
+        _models["decoder"] = load_decoder(device, half)
+    return _models
+
+
+class Realtime:
+    def __init__(self) -> None:
+        self.cond = threading.Condition()
+        self.jpeg: bytes | None = None
+        self.seq = 0
+        self.running = False
+        self.proc: subprocess.Popen | None = None
+        self.error: str | None = None
+        self.fps = 0.0
+        self.width = 0
+        self.height = 0
+        self.style: str | None = None
+        self.camera: str | None = None
+        self.stop = threading.Event()
+
+
+realtime = Realtime()
+
+
+def _stop_realtime() -> None:
+    realtime.stop.set()
+    proc = realtime.proc
+    realtime.proc = None
+    if proc and proc.poll() is None:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    with realtime.cond:
+        realtime.running = False
+        realtime.jpeg = None
+        realtime.cond.notify_all()
+
+
+@app.get("/api/cameras")
+def cameras():
+    out = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
+        capture_output=True, text=True,
+    )
+    names = re.findall(r'"([^"]+)" \(video\)', out.stderr)
+    return {"cameras": names}
+
+
+class RealtimeRequest(BaseModel):
+    camera: str
+    style: str = "brightkaleido"
+    alpha: float = 0.9
+    width: int = 640
+    height: int = 480
+    quality: int = 80
+
+
+@app.post("/api/realtime/start")
+def realtime_start(req: RealtimeRequest):
+    if _render_lock.locked():
+        raise HTTPException(409, "идёт рендер файла, дождитесь окончания")
+
+    _stop_realtime()
+
+    width = -(-req.width // 8) * 8
+    height = -(-req.height // 8) * 8
+    style_path = STYLES / f"{req.style}.png"
+    if not style_path.is_file():
+        raise HTTPException(400, "неизвестный стиль")
+
+    models = get_models()
+    import torch
+    from adain_common import adain, calc_mean_std
+
+    device = models["device"]
+    half = models["half"]
+    vgg, decoder = models["vgg"], models["decoder"]
+
+    def prep(arr: np.ndarray) -> "torch.Tensor":
+        t = torch.from_numpy(arr).permute(0, 3, 1, 2).float().div_(255.0)
+        return t.half().to(device) if half else t.to(device)
+
+    style_arr = np.asarray(Image.open(style_path).convert("RGB"))[None]
+    with torch.inference_mode():
+        s_mean, s_std = calc_mean_std(vgg(prep(style_arr)))
+
+    proc = subprocess.Popen(
+        ["ffmpeg", "-v", "error", "-f", "dshow", "-rtbufsize", "64M",
+         "-i", f"video={req.camera}",
+         "-vf", f"scale={width}:{height}",
+         "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=10**7,
+    )
+
+    realtime.stop = threading.Event()
+    realtime.proc = proc
+    realtime.running = True
+    realtime.error = None
+    realtime.width, realtime.height = width, height
+    realtime.style, realtime.camera = req.style, req.camera
+    realtime.fps = 0.0
+
+    frame_bytes = width * height * 3
+    stop = realtime.stop
+
+    def loop() -> None:
+        history: list[float] = []
+        try:
+            while not stop.is_set():
+                buf = proc.stdout.read(frame_bytes) if proc.stdout else b""
+                if len(buf) < frame_bytes:
+                    break
+                arr = np.frombuffer(buf, np.uint8).reshape(height, width, 3)
+                with torch.inference_mode():
+                    cf = vgg(prep(arr[None]))
+                    c_mean, c_std = calc_mean_std(cf)
+                    tgt = (cf - c_mean) / c_std * s_std + s_mean
+                    tgt = req.alpha * tgt + (1 - req.alpha) * cf
+                    out = decoder(tgt).float().clamp(0, 1)[0]
+                frame = (out.cpu().permute(1, 2, 0).numpy() * 255).round().astype(np.uint8)
+
+                buf2 = io.BytesIO()
+                Image.fromarray(frame).save(buf2, format="JPEG", quality=req.quality)
+                now = time.time()
+                history.append(now)
+                if len(history) > 30:
+                    history.pop(0)
+                if len(history) > 1:
+                    realtime.fps = (len(history) - 1) / (history[-1] - history[0])
+
+                with realtime.cond:
+                    realtime.jpeg = buf2.getvalue()
+                    realtime.seq += 1
+                    realtime.cond.notify_all()
+        except Exception as exc:  # noqa: BLE001
+            realtime.error = str(exc)
+        finally:
+            with realtime.cond:
+                realtime.running = False
+                realtime.cond.notify_all()
+
+    threading.Thread(target=loop, daemon=True).start()
+    return {"running": True, "width": width, "height": height, "style": req.style}
+
+
+@app.post("/api/realtime/stop")
+def realtime_stop():
+    _stop_realtime()
+    return {"running": False}
+
+
+@app.get("/api/realtime/status")
+def realtime_status():
+    return {
+        "running": realtime.running,
+        "fps": round(realtime.fps, 1),
+        "width": realtime.width,
+        "height": realtime.height,
+        "style": realtime.style,
+        "camera": realtime.camera,
+        "error": realtime.error,
+        "stream": "/api/stream.mjpg",
+    }
+
+
+@app.get("/api/stream.mjpg")
+def stream():
+    def generate():
+        last = -1
+        while True:
+            with realtime.cond:
+                realtime.cond.wait_for(
+                    lambda: realtime.seq != last or not realtime.running, timeout=2.0
+                )
+                if not realtime.running or realtime.jpeg is None:
+                    break
+                data = realtime.jpeg
+                last = realtime.seq
+            yield (
+                b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                + str(len(data)).encode()
+                + b"\r\n\r\n"
+                + data
+                + b"\r\n"
+            )
+
+    return StreamingResponse(generate(), media_type="multipart/x-mixed-replace; boundary=frame")
 
 
 app.mount("/", StaticFiles(directory=str(HERE / "static"), html=True), name="static")

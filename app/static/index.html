@@ -4,16 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AdaIN Video Stylizer</title>
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 
 <header class="topbar">
   <div class="brand">
-    <span class="dot"></span>
+    <img src="/icon.png" alt="" class="brand-icon">
     <h1>AdaIN Video Stylizer</h1>
   </div>
-  <div class="status" id="status">готов</div>
+  <div class="nav">
+    <a class="btn ghost small" href="/realtime.html">Камера</a>
+    <span class="status" id="status">готов</span>
+    <button class="btn ghost small" id="quitBtn" title="Остановить сервер и закрыть приложение">Выход</button>
+  </div>
 </header>
 
 <main class="layout">

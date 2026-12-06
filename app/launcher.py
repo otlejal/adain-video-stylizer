@@ -1,7 +1,8 @@
 """Start the local server and open it in a chromeless app window (Edge/Chrome --app).
 
-No extra dependency: WebView2 ships with Windows, and a browser in --app mode looks like a
-native window without an address bar.
+The server lives in this process; it stops when the app window is closed, so closing the window
+is enough to shut everything down. If a server is already running on the port, the launcher only
+opens a window to it.
 """
 
 from __future__ import annotations
@@ -47,33 +48,35 @@ def find_browser() -> str | None:
     return None
 
 
-def main() -> None:
-    if port_open(HOST, PORT):
-        print(f"server already running on {URL}")
-    else:
-        config = uvicorn.Config("server:app", host=HOST, port=PORT, log_level="warning")
-        server = uvicorn.Server(config)
-        thread = threading.Thread(target=server.run, daemon=True)
-        thread.start()
-        for _ in range(120):
-            if port_open(HOST, PORT):
-                break
-            time.sleep(0.25)
-        else:
-            raise SystemExit("server did not start")
+def window_alive() -> bool:
+    """True while a browser process owns our dedicated profile directory."""
+    try:
+        import psutil
+    except ImportError:
+        return True
+    marker = str(PROFILE)
+    for proc in psutil.process_iter(["name", "cmdline"]):
+        try:
+            name = (proc.info["name"] or "").lower()
+            if not name.startswith(("msedge", "chrome", "chromium")):
+                continue
+            if marker in " ".join(proc.info["cmdline"] or []):
+                return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return False
 
+
+def open_window() -> None:
     browser = find_browser()
     if not browser:
-        print(f"no Edge/Chrome found, opening default browser: {URL}")
+        print(f"no Edge/Chrome found, opening the default browser: {URL}")
         webbrowser.open(URL)
-        try:
-            while True:
-                time.sleep(3600)
-        except KeyboardInterrupt:
-            return
+        input("press Enter to stop the server\n")
+        return
 
     print(f"opening {URL} in {Path(browser).name}")
-    proc = subprocess.Popen([
+    subprocess.Popen([
         browser,
         f"--app={URL}",
         "--window-size=1500,950",
@@ -81,10 +84,45 @@ def main() -> None:
         "--no-first-run",
         "--no-default-browser-check",
     ])
+
+    # the spawned process may hand off to an already running browser and exit at once,
+    # so presence is detected through the profile directory instead of the pid
+    grace = time.time() + 30
+    while True:
+        time.sleep(3)
+        if window_alive():
+            grace = time.time() + 10**9
+        elif time.time() > grace:
+            print("window closed")
+            return
+
+
+def main() -> None:
+    if port_open(HOST, PORT):
+        print(f"server already running on {URL}")
+        open_window()
+        return
+
+    config = uvicorn.Config("server:app", host=HOST, port=PORT, log_level="warning")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run)
+    thread.start()
+
+    for _ in range(120):
+        if port_open(HOST, PORT):
+            break
+        time.sleep(0.25)
+    else:
+        raise SystemExit("server did not start")
+
     try:
-        proc.wait()
+        open_window()
     except KeyboardInterrupt:
-        proc.terminate()
+        pass
+
+    print("stopping server")
+    server.should_exit = True
+    thread.join(timeout=10)
 
 
 if __name__ == "__main__":

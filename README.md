@@ -125,6 +125,37 @@ Smoke test without a browser:
 python app/test_app.py
 ```
 
+The window uses `app/icon.ico` (also served as the favicon), and the server shuts down when the
+window is closed — or immediately via the **Выход** button.
+
+---
+
+## Live camera
+
+`Камера` in the top bar (or `/realtime.html`) turns the webcam into a live stylized feed.
+
+Capture goes through ffmpeg DirectShow, every frame is processed on the GPU and encoded to JPEG
+once; that single JPEG is fanned out to every subscriber.
+
+- **29 fps** at 640×480, **28 fps** at 480×360 on the RTX 3080 Ti.
+- The stream is plain MJPEG, so anything can consume it:
+
+```
+http://127.0.0.1:7860/api/stream.mjpg
+```
+
+| Client | How |
+|---|---|
+| Browser | open the URL directly |
+| OBS | Источник → **Медиа** → uncheck «Локальный файл» → paste the URL |
+| VLC | Медиа → Открыть URL |
+
+Endpoints: `GET /api/cameras`, `POST /api/realtime/start`, `POST /api/realtime/stop`,
+`GET /api/realtime/status`, `GET /api/stream.mjpg`.
+
+Limits worth knowing: MJPEG carries no audio, only one camera runs at a time, and starting a
+camera is refused while a file render is in progress (both compete for the same GPU).
+
 ---
 
 ## Styles

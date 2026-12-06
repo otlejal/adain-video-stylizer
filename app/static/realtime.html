@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Камера — AdaIN Video Stylizer</title>
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="dot"></span>
+    <h1>Камера</h1>
+  </div>
+  <div class="nav">
+    <a class="btn ghost small" href="/">← Файлы</a>
+    <span class="status" id="status">остановлено</span>
+    <button class="btn ghost small" id="quitBtn" title="Остановить сервер и закрыть приложение">Выход</button>
+  </div>
+</header>
+
+<main class="layout camera-layout">
+
+  <section class="panel">
+    <h2>Источник</h2>
+
+    <label class="field">
+      <span>Камера</span>
+      <select id="camera"></select>
+    </label>
+
+    <label class="field">
+      <span>Стиль</span>
+      <select id="style"></select>
+    </label>
+
+    <label class="field">
+      <span>Сила стиля <b id="alphaVal">0.90</b></span>
+      <input type="range" id="alpha" min="0" max="1" step="0.05" value="0.9">
+    </label>
+
+    <label class="field">
+      <span>Разрешение</span>
+      <select id="size">
+        <option value="480x360">480×360</option>
+        <option value="640x480" selected>640×480</option>
+        <option value="800x600">800×600</option>
+        <option value="960x720">960×720 (тяжело)</option>
+      </select>
+    </label>
+
+    <label class="field">
+      <span>Качество JPEG <b id="qualityVal">80</b></span>
+      <input type="range" id="quality" min="50" max="95" step="5" value="80">
+    </label>
+
+    <div class="buttons">
+      <button class="btn primary" id="startBtn">Включить</button>
+      <button class="btn danger" id="stopBtn" hidden>Выключить</button>
+    </div>
+
+    <p class="hint" id="hint">Камера захватывается через DirectShow, кадры обрабатываются на GPU.</p>
+  </section>
+
+  <section class="panel preview-panel">
+    <div class="panel-head">
+      <h2>Поток</h2>
+      <span class="muted" id="fps"></span>
+    </div>
+    <div class="stream-box" id="streamBox">
+      <img id="preview" alt="нет сигнала">
+      <div class="placeholder" id="placeholder">
+        <span>Поток не запущен</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Подключение</h2>
+    <p class="hint">MJPEG-поток, читается любым клиентом: браузер, VLC, OBS (Media Source).</p>
+    <div class="url-row">
+      <input type="text" id="streamUrl" readonly>
+      <button class="btn small" id="copyBtn">Копировать</button>
+    </div>
+    <p class="hint small">В OBS: Источник → Медиа → снять «Локальный файл» → вставить URL.</p>
+  </section>
+</main>
+
+<script src="/realtime.js"></script>
+</body>
+</html>
