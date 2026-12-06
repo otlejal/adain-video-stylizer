@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -28,6 +29,11 @@ from pydantic import BaseModel
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
+
+# Per-frame work here is tiny (640x480 convs), so torch's intra-op thread pool only burns
+# CPU spinning on barriers. One thread per op is faster here and leaves cores for ffmpeg.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
 
 STYLES = ROOT / "styles"
 PIPELINE = ROOT / "adain_v4.py"
@@ -324,6 +330,9 @@ _models: dict = {}
 def get_models():
     if "vgg" not in _models:
         import torch
+
+        torch.set_num_threads(1)
+        torch.set_num_interop_threads(1)
         from adain_common import load_decoder, load_vgg
 
         device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
@@ -349,9 +358,13 @@ class Realtime:
         self.style: str | None = None
         self.camera: str | None = None
         self.stop = threading.Event()
+        self.gen = 0
+        self.dropped = 0
         # live knobs, read on every frame so changes apply without a restart
         self.cfg: dict = {"style": "brightkaleido", "alpha": 0.9, "quality": 80}
         self.stats: dict = {}
+        # per-stage cost in milliseconds (exponential moving average)
+        self.timings: dict = {"read": 0.0, "prep": 0.0, "forward": 0.0, "post": 0.0, "total": 0.0}
 
 
 realtime = Realtime()
@@ -389,6 +402,7 @@ class RealtimeRequest(BaseModel):
     width: int = 640
     height: int = 480
     quality: int = 80
+    fps: int = 30
 
 
 @app.post("/api/realtime/start")
@@ -428,9 +442,13 @@ def realtime_start(req: RealtimeRequest):
             torch.cuda.synchronize()
 
     proc = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-f", "dshow", "-rtbufsize", "64M",
+        ["ffmpeg", "-v", "error", "-fflags", "nobuffer", "-flags", "low_delay",
+         "-f", "dshow", "-rtbufsize", "16M",
+         # cap the capture rate: an uncapped 60 fps camera outruns the pipeline and the
+         # backlog turns into growing lag instead of a lower frame rate
+         "-framerate", str(max(1, req.fps)),
          "-i", f"video={req.camera}",
-         "-vf", f"scale={width}:{height}",
+         "-vf", f"fps={max(1, req.fps)},scale={width}:{height}",
          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=10**7,
     )
@@ -446,6 +464,9 @@ def realtime_start(req: RealtimeRequest):
 
     frame_bytes = width * height * 3
     stop = realtime.stop
+    realtime.gen += 1
+    generation = realtime.gen
+    history: list[float] = []
 
     def style_stats(name: str):
         path = STYLES / f"{name}.png"
@@ -462,44 +483,115 @@ def realtime_start(req: RealtimeRequest):
         return cached
 
     def loop() -> None:
-        history: list[float] = []
-        try:
-            while not stop.is_set():
-                buf = proc.stdout.read(frame_bytes) if proc.stdout else b""
-                if len(buf) < frame_bytes:
+        ema = realtime.timings
+        # The camera must never be throttled by our compute: a reader thread keeps only the
+        # newest frame, so a slow GPU drops frames instead of building a lag queue.
+        latest: dict = {"buf": None, "seq": 0}
+        frame_ready = threading.Condition()
+        dropped = {"n": 0}
+
+        def reader() -> None:
+            while not stop.is_set() and realtime.gen == generation:
+                b = proc.stdout.read(frame_bytes) if proc.stdout else b""
+                if len(b) < frame_bytes:
                     break
+                with frame_ready:
+                    if latest["buf"] is not None:
+                        dropped["n"] += 1
+                    latest["buf"] = b
+                    latest["seq"] += 1
+                    frame_ready.notify()
+
+        threading.Thread(target=reader, daemon=True).start()
+
+        def mark(key: str, value: float) -> None:
+            ema[key] = value if ema[key] == 0.0 else ema[key] * 0.9 + value * 0.1
+
+        try:
+            seen = 0
+            while not stop.is_set() and realtime.gen == generation:
+                t0 = time.perf_counter()
+                with frame_ready:
+                    frame_ready.wait_for(
+                        lambda: latest["seq"] != seen or stop.is_set()
+                        or realtime.gen != generation,
+                        timeout=2.0,
+                    )
+                    if stop.is_set() or realtime.gen != generation:
+                        break
+                    if latest["seq"] == seen:
+                        continue
+                    buf = latest["buf"]
+                    latest["buf"] = None
+                    seen = latest["seq"]
+                t1 = time.perf_counter()
+                realtime.dropped = dropped["n"]
                 cfg = realtime.cfg
                 s_mean, s_std = style_stats(cfg["style"])
                 alpha = cfg["alpha"]
                 arr = np.frombuffer(buf, np.uint8).reshape(height, width, 3)
+                x = prep(arr[None])
+                t2 = time.perf_counter()
                 with torch.inference_mode():
-                    cf = vgg(prep(arr[None]))
+                    cf = vgg(x)
                     c_mean, c_std = calc_mean_std(cf)
                     tgt = (cf - c_mean) / c_std * s_std + s_mean
                     tgt = alpha * tgt + (1 - alpha) * cf
                     out = decoder(tgt).float().clamp(0, 1)[0]
+                if device.type == "cuda":
+                    torch.cuda.synchronize()
+                t3 = time.perf_counter()
                 frame = (out.cpu().permute(1, 2, 0).numpy() * 255).round().astype(np.uint8)
+                t4 = time.perf_counter()
 
-                buf2 = io.BytesIO()
-                Image.fromarray(frame).save(buf2, format="JPEG", quality=cfg["quality"])
-                now = time.time()
-                history.append(now)
-                if len(history) > 30:
-                    history.pop(0)
-                if len(history) > 1:
-                    realtime.fps = (len(history) - 1) / (history[-1] - history[0])
+                mark("read", (t1 - t0) * 1000)
+                mark("prep", (t2 - t1) * 1000)
+                mark("forward", (t3 - t2) * 1000)
+                mark("post", (t4 - t3) * 1000)
+                mark("total", (t4 - t0) * 1000)
 
-                with realtime.cond:
-                    realtime.jpeg = buf2.getvalue()
-                    realtime.seq += 1
-                    realtime.cond.notify_all()
+                # hand the frame to the encoder thread; if it is still busy, drop this one
+                try:
+                    to_encode.put_nowait(frame)
+                except queue.Full:
+                    try:
+                        to_encode.get_nowait()
+                    except queue.Empty:
+                        pass
+                    try:
+                        to_encode.put_nowait(frame)
+                    except queue.Full:
+                        pass
         except Exception as exc:  # noqa: BLE001
             realtime.error = str(exc)
         finally:
             with realtime.cond:
-                realtime.running = False
+                if realtime.gen == generation:
+                    realtime.running = False
                 realtime.cond.notify_all()
 
+    to_encode: queue.Queue = queue.Queue(maxsize=1)
+
+    def encoder() -> None:
+        while not stop.is_set() and realtime.gen == generation:
+            try:
+                frame = to_encode.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            buf2 = io.BytesIO()
+            Image.fromarray(frame).save(buf2, format="JPEG", quality=realtime.cfg["quality"])
+            now = time.time()
+            history.append(now)
+            if len(history) > 30:
+                history.pop(0)
+            if len(history) > 1:
+                realtime.fps = (len(history) - 1) / (history[-1] - history[0])
+            with realtime.cond:
+                realtime.jpeg = buf2.getvalue()
+                realtime.seq += 1
+                realtime.cond.notify_all()
+
+    threading.Thread(target=encoder, daemon=True).start()
     threading.Thread(target=loop, daemon=True).start()
     return {"running": True, "width": width, "height": height, "style": req.style}
 
@@ -562,6 +654,8 @@ def realtime_status():
         "camera": realtime.camera,
         "error": realtime.error,
         "stream": "/api/stream.mjpg",
+        "dropped": realtime.dropped,
+        "timings": {k: round(v, 2) for k, v in realtime.timings.items()},
     }
 
 
