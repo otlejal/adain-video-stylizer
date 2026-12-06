@@ -129,8 +129,6 @@ def _reader(job_id: str) -> None:
     else:
         job["status"] = "failed"
         job["error"] = f"exit code {code}"
-    with _render_lock:
-        pass
 
 
 @app.get("/api/styles")
@@ -369,8 +367,6 @@ def start_train(req: TrainRequest):
         else:
             job["status"] = "failed"
             job["error"] = f"exit code {code}"
-        with _render_lock:
-            pass
 
     def run() -> None:
         _render_lock.acquire()
