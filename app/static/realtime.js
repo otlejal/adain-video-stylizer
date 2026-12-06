@@ -2,6 +2,34 @@ const $ = (id) => document.getElementById(id);
 const STREAM_URL = `${location.origin}/api/stream.mjpg`;
 
 let pollTimer = null;
+let liveTimer = null;
+
+// style, alpha and quality apply on the next frame; a size change restarts the capture,
+// so the preview has to re-attach to the new stream
+function pushLive() {
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(async () => {
+    if ($("stopBtn").hidden) return;
+    const [w, h] = $("size").value.split("x").map(Number);
+    const res = await fetch("/api/realtime/update", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        style: $("style").value,
+        alpha: +$("alpha").value,
+        quality: +$("quality").value,
+        width: w,
+        height: h,
+      }),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.restarted) {
+      setOverlay("перезапуск камеры…");
+      $("preview").src = `${STREAM_URL}?t=${Date.now()}`;
+    }
+  }, 250);
+}
 
 function setStatus(text, busy = false) {
   const el = $("status");
@@ -42,9 +70,15 @@ async function loadStyles() {
   if (preferred) sel.value = "brightkaleido";
 }
 
-function showPreview(on) {
+function showPreview(on, message) {
   $("preview").style.display = on ? "block" : "none";
   $("placeholder").style.display = on ? "none" : "grid";
+  $("placeholder").textContent = message || "Поток не запущен";
+}
+
+function setOverlay(text) {
+  $("placeholder").textContent = text;
+  $("placeholder").style.display = text ? "grid" : "none";
 }
 
 async function start() {
@@ -72,12 +106,21 @@ async function start() {
     return;
   }
 
-  $("preview").src = `${STREAM_URL}?t=${Date.now()}`;
   showPreview(true);
+  setOverlay("подключение…");
+  $("preview").src = `${STREAM_URL}?t=${Date.now()}`;
   $("stopBtn").hidden = false;
   setStatus("в эфире", true);
   poll();
 }
+
+$("preview").addEventListener("load", () => setOverlay(""));
+
+$("preview").addEventListener("error", () => {
+  if ($("stopBtn").hidden) return; // a stopped stream is not an error
+  setOverlay("поток не открылся");
+  setStatus("нет сигнала");
+});
 
 async function stop() {
   await fetch("/api/realtime/stop", { method: "POST" });
@@ -113,10 +156,14 @@ function poll() {
 
 $("alpha").addEventListener("input", (e) => {
   $("alphaVal").textContent = (+e.target.value).toFixed(2);
+  pushLive();
 });
 $("quality").addEventListener("input", (e) => {
   $("qualityVal").textContent = e.target.value;
+  pushLive();
 });
+$("style").addEventListener("change", pushLive);
+$("size").addEventListener("change", pushLive);
 
 $("startBtn").addEventListener("click", start);
 $("stopBtn").addEventListener("click", stop);

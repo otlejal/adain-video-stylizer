@@ -144,6 +144,8 @@ Capture goes through ffmpeg DirectShow, every frame is processed on the GPU and 
 once; that single JPEG is fanned out to every subscriber.
 
 - **29 fps** at 640×480, **28 fps** at 480×360 on the RTX 3080 Ti.
+- Settings apply live: style, strength and JPEG quality take effect on the next frame, while a
+  resolution change restarts the capture on its own.
 - The stream is plain MJPEG, so anything can consume it:
 
 ```

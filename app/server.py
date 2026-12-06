@@ -349,6 +349,9 @@ class Realtime:
         self.style: str | None = None
         self.camera: str | None = None
         self.stop = threading.Event()
+        # live knobs, read on every frame so changes apply without a restart
+        self.cfg: dict = {"style": "brightkaleido", "alpha": 0.9, "quality": 80}
+        self.stats: dict = {}
 
 
 realtime = Realtime()
@@ -415,7 +418,14 @@ def realtime_start(req: RealtimeRequest):
 
     style_arr = np.asarray(Image.open(style_path).convert("RGB"))[None]
     with torch.inference_mode():
-        s_mean, s_std = calc_mean_std(vgg(prep(style_arr)))
+        realtime.stats[(req.style, style_path.stat().st_mtime)] = calc_mean_std(vgg(prep(style_arr)))
+        # warm up before the camera opens: cuDNN autotuning and the first CUDA kernels
+        # would otherwise land on the first live frame and show as a black delay
+        dummy = torch.zeros((1, 3, height, width), device=device,
+                            dtype=torch.float16 if half else torch.float32)
+        decoder(vgg(dummy))
+        if device.type == "cuda":
+            torch.cuda.synchronize()
 
     proc = subprocess.Popen(
         ["ffmpeg", "-v", "error", "-f", "dshow", "-rtbufsize", "64M",
@@ -432,9 +442,24 @@ def realtime_start(req: RealtimeRequest):
     realtime.width, realtime.height = width, height
     realtime.style, realtime.camera = req.style, req.camera
     realtime.fps = 0.0
+    realtime.cfg = {"style": req.style, "alpha": req.alpha, "quality": req.quality}
 
     frame_bytes = width * height * 3
     stop = realtime.stop
+
+    def style_stats(name: str):
+        path = STYLES / f"{name}.png"
+        if not path.is_file():
+            name = "brightkaleido"
+            path = STYLES / f"{name}.png"
+        key = (name, path.stat().st_mtime)
+        cached = realtime.stats.get(key)
+        if cached is None:
+            with torch.inference_mode():
+                arr = np.asarray(Image.open(path).convert("RGB"))[None]
+                cached = calc_mean_std(vgg(prep(arr)))
+            realtime.stats[key] = cached
+        return cached
 
     def loop() -> None:
         history: list[float] = []
@@ -443,17 +468,20 @@ def realtime_start(req: RealtimeRequest):
                 buf = proc.stdout.read(frame_bytes) if proc.stdout else b""
                 if len(buf) < frame_bytes:
                     break
+                cfg = realtime.cfg
+                s_mean, s_std = style_stats(cfg["style"])
+                alpha = cfg["alpha"]
                 arr = np.frombuffer(buf, np.uint8).reshape(height, width, 3)
                 with torch.inference_mode():
                     cf = vgg(prep(arr[None]))
                     c_mean, c_std = calc_mean_std(cf)
                     tgt = (cf - c_mean) / c_std * s_std + s_mean
-                    tgt = req.alpha * tgt + (1 - req.alpha) * cf
+                    tgt = alpha * tgt + (1 - alpha) * cf
                     out = decoder(tgt).float().clamp(0, 1)[0]
                 frame = (out.cpu().permute(1, 2, 0).numpy() * 255).round().astype(np.uint8)
 
                 buf2 = io.BytesIO()
-                Image.fromarray(frame).save(buf2, format="JPEG", quality=req.quality)
+                Image.fromarray(frame).save(buf2, format="JPEG", quality=cfg["quality"])
                 now = time.time()
                 history.append(now)
                 if len(history) > 30:
@@ -482,6 +510,45 @@ def realtime_stop():
     return {"running": False}
 
 
+class RealtimeUpdate(BaseModel):
+    style: str | None = None
+    alpha: float | None = None
+    quality: int | None = None
+    width: int | None = None
+    height: int | None = None
+
+
+@app.post("/api/realtime/update")
+def realtime_update(req: RealtimeUpdate):
+    """Apply settings live: style/alpha/quality take effect on the next frame, a size change
+    restarts the capture, because the pipeline tensor shape is fixed per stream."""
+    if not realtime.running:
+        return {"running": False, "restarted": False}
+
+    if req.style:
+        realtime.cfg["style"] = req.style
+    if req.alpha is not None:
+        realtime.cfg["alpha"] = req.alpha
+    if req.quality is not None:
+        realtime.cfg["quality"] = req.quality
+
+    new_w = req.width or realtime.width
+    new_h = req.height or realtime.height
+    if (new_w, new_h) != (realtime.width, realtime.height):
+        camera = realtime.camera
+        realtime_start(RealtimeRequest(
+            camera=camera,
+            style=realtime.cfg["style"],
+            alpha=realtime.cfg["alpha"],
+            width=new_w,
+            height=new_h,
+            quality=realtime.cfg["quality"],
+        ))
+        return {"running": True, "restarted": True}
+
+    return {"running": True, "restarted": False}
+
+
 @app.get("/api/realtime/status")
 def realtime_status():
     return {
@@ -489,7 +556,9 @@ def realtime_status():
         "fps": round(realtime.fps, 1),
         "width": realtime.width,
         "height": realtime.height,
-        "style": realtime.style,
+        "style": realtime.cfg.get("style"),
+        "alpha": realtime.cfg.get("alpha"),
+        "quality": realtime.cfg.get("quality"),
         "camera": realtime.camera,
         "error": realtime.error,
         "stream": "/api/stream.mjpg",
@@ -505,8 +574,11 @@ def stream():
                 realtime.cond.wait_for(
                     lambda: realtime.seq != last or not realtime.running, timeout=2.0
                 )
-                if not realtime.running or realtime.jpeg is None:
+                if not realtime.running:
                     break
+                if realtime.jpeg is None:
+                    # camera just started: keep the connection open until the first frame
+                    continue
                 data = realtime.jpeg
                 last = realtime.seq
             yield (
@@ -517,7 +589,11 @@ def stream():
                 + b"\r\n"
             )
 
-    return StreamingResponse(generate(), media_type="multipart/x-mixed-replace; boundary=frame")
+    return StreamingResponse(
+        generate(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"},
+    )
 
 
 app.mount("/", StaticFiles(directory=str(HERE / "static"), html=True), name="static")
